@@ -129,7 +129,7 @@ fn Copies.collect(
 /// none that is worth it. `first` is how many copies there are before that position.
 @inline(always)
 @overflow(wrap)
-fn Copies.best_at(c: Copies, i: u64, first: u64, data: [u8], to: u64, recent: [u32; 4]) -> (u64, u64, u64, u64) {
+fn Copies.best_at(c: Copies, i: u64, first: u64, data: [u8], to: u64, reach: u64, recent: [u32; 4]) -> (u64, u64, u64, u64) {
     let at = c.from + i
     let (points, len, distance, spelled) = (LEAST_WORTH, 0u64, 0u64, 0u64)
     for k in first..first + c.counts[i].to_u64() {
@@ -145,7 +145,7 @@ fn Copies.best_at(c: Copies, i: u64, first: u64, data: [u8], to: u64, recent: [u
     }
     for k in 0..4u64 {
         let far = recent[k].to_u64()
-        if far > at || at + 4 > to || std.bytes.load_u32_le(data, at - far) != std.bytes.load_u32_le(data, at) { continue }
+        if far > std.num.min(at, reach) || at + 4 > to || std.bytes.load_u32_le(data, at - far) != std.bytes.load_u32_le(data, at) { continue }
         let length = brotli_encode.matches.common(data, at - far, at, to - at)
         let better = length * 110 + 1965 - NEAR_LOSES[k].to_u64()
         if better > points {
@@ -161,14 +161,14 @@ fn Copies.best_at(c: Copies, i: u64, first: u64, data: [u8], to: u64, recent: [u
 /// Commands for `data[from..to]` with the best copy at each position, or at one of the next few,
 /// to know about how often each symbol comes.
 @overflow(wrap)
-fn Copies.guess(c: Copies, data: [u8], from: u64, to: u64, before: [u32; 4]) -> Vec<Command> {
+fn Copies.guess(c: Copies, data: [u8], from: u64, to: u64, reach: u64, before: [u32; 4]) -> Vec<Command> {
     let recent = before
     let out: Vec<Command> = []
     let start = from
     let at = from
     let first = c.before[(from - c.from) / CHUNK].to_u64()
     while at < to {
-        let (points, len, distance, word) = c.best_at(at - c.from, first, data, to, recent)
+        let (points, len, distance, word) = c.best_at(at - c.from, first, data, to, reach, recent)
         if len == 0 {
             first += c.counts[at - c.from].to_u64()
             at += 1
@@ -176,7 +176,7 @@ fn Copies.guess(c: Copies, data: [u8], from: u64, to: u64, before: [u32; 4]) -> 
         }
         while at + 1 < to {
             let next = first + c.counts[at - c.from].to_u64()
-            let (more, later, far, other) = c.best_at(at + 1 - c.from, next, data, to, recent)
+            let (more, later, far, other) = c.best_at(at + 1 - c.from, next, data, to, reach, recent)
             if later == 0 || more < points + WAIT_WORTH[1].to_u64() { break }
             at += 1
             first = next

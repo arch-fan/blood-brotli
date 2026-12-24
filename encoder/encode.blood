@@ -226,7 +226,7 @@ fn Core.put_cheapest(mut c: Core, shared: Shared, data: [u8], from: u64, to: u64
     while true {
         let end = chunk_end(at, to)
         // What the symbols cost comes from the commands that would be taken without knowing it.
-        let guessed = copies.guess(data, at, end, recent)
+        let guessed = copies.guess(data, at, end, c.reach, recent)
         if literals_in(guessed) * 100 >= (end - at) * 99 && is_noise(data[at..end]) {
             // Nothing would come out of looking for more.
             follow(guessed, mut recent)
