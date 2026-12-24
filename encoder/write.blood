@@ -37,19 +37,29 @@ fn put_code(counts: [u32], limit: u64, mut w: brotli_encode.bits.Writer, mut wor
     // The few symbols there are, the shorter words first.
     let few = [0u64; 4]
     let n: u64 = 0
-    for len in 1..4u8 {
-        for s in 0..size {
-            if lengths[s] == len {
-                few[n] = s
-                n += 1
-            }
+    let at: u64 = 0
+    while at < size && n < present {
+        // Most of them are not there.
+        if at + 8 <= size && std.bytes.load_u64_le(lengths, at) == 0 {
+            at += 8
+            continue
         }
+        if lengths[at] > 0 {
+            let k = n
+            while k > 0 && lengths[few[k - 1]] > lengths[at] {
+                few[k] = few[k - 1]
+                k -= 1
+            }
+            few[k] = at
+            n += 1
+        }
+        at += 1
     }
     if n < 2 {
         // One symbol, which then takes no bits.
         w.put(1, 4)
         w.put(few[0], bits)
-        for x in mut words { x = 0 }
+        words.fill(0)
         return
     }
     w.put(1 | ((n - 1) << 2), 4)
@@ -65,27 +75,20 @@ fn put_lengths(lengths: [u8], all: u64, mut w: brotli_encode.bits.Writer) {
     while lengths[size - 1] == 0 { size -= 1 }
     // Symbols, and << 8 the extra bits of the repeats.
     let best = [0u16; 704]
-    let best_len: u64 = 0
+    let best_len = run_lengths(lengths[0..size], true, mut best)
+    let counts = [0u32; 18]
+    for x in best[0..best_len] { counts[(x & 255).to_u64()] += 1 }
     let best_code = [0u8; 18]
-    let least = std.u64.MAX
-    for others in [true, false] {
-        let symbols = [0u16; 704]
-        let n = run_lengths(lengths[0..size], others, mut symbols)
-        let counts = [0u32; 18]
-        for x in symbols[0..n] { counts[(x & 255).to_u64()] += 1 }
-        let bits = 2 * counts[16].to_u64() + 3 * counts[17].to_u64()
+    let bits = lengths_size(counts, mut best_code)
+    if counts[16] > 0 {
+        // And if the lengths that are not 0 were not repeated.
+        for s in 1..17u64 { counts[s] = 0 }
+        for len in lengths[0..size] { if len > 0 { counts[len.to_u64()] += 1 } }
         let code = [0u8; 18]
-        let _ = brotli_encode.prefix.lengths(counts, 5, mut code)
-        bits += brotli_encode.prefix.size(counts, code)
-        for len in code { bits += LENGTH_SIZES[len.to_u64()].to_u64() }
-        if bits < least {
-            least = bits
-            best = symbols
-            best_len = n
+        if lengths_size(counts, mut code) < bits {
+            best_len = run_lengths(lengths[0..size], false, mut best)
             best_code = code
         }
-        // Without any, not repeating them would be the same.
-        if counts[16] == 0 { break }
     }
     let used: u64 = 0
     for len in best_code { if len > 0 { used += 1 } }
@@ -103,12 +106,27 @@ fn put_lengths(lengths: [u8], all: u64, mut w: brotli_encode.bits.Writer) {
     brotli_encode.prefix.words(best_code, mut words)
     // One symbol alone takes no bits, but a repeat still says how long it is.
     if used < 2 { words = [0u32; 18] }
+    // They fit in the room that there is after a check.
+    if w.place.full() { w.spill() }
+    let place = w.place
+    let buf = w.buf.view_of_mut()
     for x in best[0..best_len] {
-        let s = (x & 255).to_u64()
+        let s = (x & 31).to_u64()
         let word = words[s].to_u64()
         let count = word >> 16
-        w.put((word & 0xffff) | ((x >> 8).to_u64() << count), count + if s < 16 { 0 } else { s - 14 })
+        place.put(mut buf, (word & 0xffff) | ((x >> 8).to_u64() << count), count + if s < 16 { 0 } else { s - 14 })
     }
+    w.place = place
+}
+
+/// Sets `code` to the lengths of a code for symbols that come so often, and returns how many bits they
+/// take with it, extra ones and the code too.
+@overflow(wrap)
+fn lengths_size(counts: [u32], mut code: [u8]) -> u64 {
+    let _ = brotli_encode.prefix.lengths(counts, 5, mut code)
+    let bits = 2 * counts[16].to_u64() + 3 * counts[17].to_u64() + brotli_encode.prefix.size(counts, code)
+    for len in code { bits += LENGTH_SIZES[len.to_u64()].to_u64() }
+    bits
 }
 
 /// Code lengths as symbols: 0 to 15, 16 to repeat the last one that wasn't 0 and 17 to repeat

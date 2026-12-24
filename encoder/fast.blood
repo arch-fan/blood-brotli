@@ -189,15 +189,19 @@ fn Fast.put_header(f: Fast, mut w: brotli_encode.bits.Writer) {
 
 /// Takes the codes to start with.
 fn Fast.start(mut f: Fast) {
-    for i in 0..FAST_HEADER { f.header[i] = FAST_START.header[i] }
+    let header = f.header.view_of_mut()
+    let _ = header.copy_from(FAST_START.header)
     f.bits = FAST_START.bits
     f.take(FAST_START.codes)
 }
 
 fn Fast.take(mut f: Fast, codes: FastCodes) {
-    for i in 0..1280u64 { f.slab[FAST_WORDS + i] = codes.commands[i] }
-    for i in 0..256u64 { f.slab[FAST_BARE_WORDS + i] = codes.bare[i] }
-    for i in 0..64u64 { f.slab[FAST_FAR_WORDS + i] = codes.far[i] }
+    let commands = f.slab.slice_mut(FAST_WORDS, FAST_WORDS + 1280)
+    let _ = commands.copy_from(codes.commands)
+    let bare = f.slab.slice_mut(FAST_BARE_WORDS, FAST_BARE_WORDS + 256)
+    let _ = bare.copy_from(codes.bare)
+    let far = f.slab.slice_mut(FAST_FAR_WORDS, FAST_FAR_WORDS + 64)
+    let _ = far.copy_from(codes.far)
 }
 
 /// Makes codes for how often each command and distance came, and forgets that.

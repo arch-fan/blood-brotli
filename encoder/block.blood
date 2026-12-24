@@ -106,31 +106,28 @@ fn MetaBlock.quick(data: [u8], from: u64, move commands: Vec<Command>, mode: u64
         command_blocks: instructions.blocks
         distance_blocks: distances.blocks
         mode
-        literal_codes: Groups { group, count: literal_count, counts: literals.counts }
-        distance_codes: Groups { group: distance_group, count: distance_count, counts: distances.counts }
+        literal_codes: Groups { group, count: literal_count, counts: literals.counts, left: 0 }
+        distance_codes: Groups { group: distance_group, count: distance_count, counts: distances.counts, left: 0 }
         command_counts: instructions.counts
     }
 }
 
 /// Blocks and contexts that take the fewest bits, among many tried.
 fn MetaBlock.best(data: [u8], from: u64, move commands: Vec<Command>, mode: u64, tries: u64) -> MetaBlock {
+    let out = MetaBlock.without_literals(move commands, tries)
+    let quick = split_bytes(literals_of(data, from, out.commands), BEST_WORTH)
+    out.divide_literals(data, from, mode, quick, tries)
+    out
+}
+
+/// As [[MetaBlock.best]], but for the literals, which are left for [[MetaBlock.divide_literals]].
+fn MetaBlock.without_literals(move commands: Vec<Command>, tries: u64) -> MetaBlock {
     let symbols: Vec<u16> = Vec.with_capacity(commands.len())
     for c in commands { symbols.push(c.symbol) }
     let coding = best_coding(commands)
     let far: Vec<u16> = []
     for i in 0..commands.len() {
         if commands[i].has_distance() { far.push((copy_context(commands[i]) * 544 + coding.symbol(commands[i].distance.to_u64()).0).to_u16()) }
-    }
-    let literal_blocks = split_literals(data, from, commands, mode, tries)
-    let literal_codes = join(literal_counts(data, from, commands, literal_blocks, mode), 256, 64, 256)
-    // Blocks found in one pass are shorter, and are better for some data.
-    let others = split_bytes(literals_of(data, from, commands), BEST_WORTH)
-    if others.count > 1 {
-        let codes = join(literal_counts(data, from, commands, others, mode), 256, 64, 256)
-        if literals_size(others, codes) < literals_size(literal_blocks, literal_codes) {
-            literal_blocks = move others
-            literal_codes = move codes
-        }
     }
     let command_blocks = split(symbols, INSERTS, tries)
     let distance_blocks = split(far, COPIES, tries)
@@ -150,17 +147,44 @@ fn MetaBlock.best(data: [u8], from: u64, move commands: Vec<Command>, mode: u64,
             k += 1
         }
     }
-    let distance_codes = join(far_counts, coding.size(), 64, 256)
+    let distance_codes = join(move far_counts, coding.size(), 64, 256)
     MetaBlock {
         commands
         coding
-        literal_blocks
+        literal_blocks: Blocks.none()
         command_blocks
         distance_blocks
-        mode
-        literal_codes
+        mode: 0
+        literal_codes: Groups.none()
         distance_codes
         command_counts
+    }
+}
+
+/// Chooses the blocks and the codes of the literals, with the contexts of `mode`. `quick` has the blocks
+/// that [[split_bytes]] finds.
+fn MetaBlock.divide_literals(mut m: MetaBlock, data: [u8], from: u64, mode: u64, quick: Blocks, tries: u64) {
+    m.mode = mode
+    // The codes of the contexts, without blocks.
+    m.literal_blocks = one_block(m.commands)
+    m.literal_codes = join(literal_counts(data, from, m.commands, m.literal_blocks, mode), 256, 64, 256)
+    let blocks = if m.literal_codes.left <= 16 {
+        split_literals(data, from, m.commands, mode, m.literal_codes, tries)
+    } else {
+        let fewer = join(literal_counts(data, from, m.commands, m.literal_blocks, mode), 256, 64, 16)
+        split_literals(data, from, m.commands, mode, fewer, tries)
+    }
+    if blocks.count > 1 {
+        m.literal_blocks = move blocks
+        m.literal_codes = join(literal_counts(data, from, m.commands, m.literal_blocks, mode), 256, 64, 256)
+    }
+    // Blocks found in one pass are shorter, and are better for some data.
+    if quick.count > 1 {
+        let codes = join(literal_counts(data, from, m.commands, quick, mode), 256, 64, 256)
+        if literals_size(quick, codes) < literals_size(m.literal_blocks, m.literal_codes) {
+            m.literal_blocks = quick.clone()
+            m.literal_codes = move codes
+        }
     }
 }
 
@@ -186,9 +210,8 @@ fn literals_size(blocks: Blocks, codes: Groups) -> u64 {
     rows_size(codes.counts) + ((LITERALS.switch_cost / 256 * blocks.lengths.len() + TYPE_BITS * blocks.count) << 16)
 }
 
-/// Finds blocks of literals, with contexts that are alike as one.
-fn split_literals(data: [u8], from: u64, commands: Vec<Command>, mode: u64, tries: u64) -> Blocks {
-    let alike = join(literal_counts(data, from, commands, one_block(commands), mode), 256, 64, 16)
+/// Finds blocks of literals, with contexts that are `alike` as one.
+fn split_literals(data: [u8], from: u64, commands: Vec<Command>, mode: u64, alike: Groups, tries: u64) -> Blocks {
     split(literal_symbols(data, from, commands, mode, alike), Splitting { contexts: alike.count, ..LITERALS }, tries)
 }
 
@@ -226,8 +249,10 @@ fn best_mode(data: [u8], from: u64, commands: Vec<Command>) -> u64 {
     let best: u64 = 0
     let least = std.u64.MAX
     for mode in 0..4u64 {
-        let counts = sampled_counts(data, from, commands, mode)
-        let bits = populations(joined(histograms(counts, 256, 256), 64, 256), 256)
+        let h = Histograms.new(sampled_counts(data, from, commands, mode), 256, 1)
+        let rows = h.some()
+        let left = h.joined(rows.clone(), rows, 64, 256)
+        let bits = h.population(left)
         if bits < least {
             least = bits
             best = mode

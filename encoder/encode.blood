@@ -227,29 +227,38 @@ fn Core.put_cheapest(mut c: Core, shared: Shared, data: [u8], from: u64, to: u64
     // What comes now needs memory too.
     copies = Copies.new(0)
     path = Path.new(0)
-    let best: Vec<MetaBlock> = []
+    let effort: u64 = if c.how.division == .Good { 1 } else { 2 }
+    let block = MetaBlock.without_literals(move commands, effort)
+    let quick = split_bytes(literals_of(data, from, block.commands), BEST_WORTH)
+    // The best literals so far, if there are any, and whether they are the ones written.
+    let best = (0u64, Blocks.none(), Groups.none())
+    let found = false
     let written = false
     let tries: u64 = if to - from <= SMALL { 4 } else { 1 }
     for k in 0..tries {
-        let own: Vec<Command> = []
-        if k + 1 < tries { own = commands.clone() } else { std.mem.swap(mut own, mut commands) }
-        let block = MetaBlock.build(data, from, move own, (mode + k) % 4, c.how.division)
+        block.divide_literals(data, from, (mode + k) % 4, quick, effort)
         if written { c.w.back(start, place) }
         block.put(data, from, to - from, last, mut c.w)
         written = c.w.len() < least
         if written {
             least = c.w.len()
-            best = [move block]
+            found = true
+            best = (block.mode, std.mem.replace(mut block.literal_blocks, Blocks.none()), std.mem.replace(mut block.literal_codes, Groups.none()))
         } else {
             c.w.back(start, place)
         }
     }
-    if best.is_empty() {
+    if !found {
         put_stored(data[from..to], last, mut c.w)
         return
     }
     c.recent = recent
-    if !written { best[0].put(data, from, to - from, last, mut c.w) }
+    if written { return }
+    let (best_mode, blocks, codes) = move best
+    block.mode = best_mode
+    block.literal_blocks = move blocks
+    block.literal_codes = move codes
+    block.put(data, from, to - from, last, mut c.w)
 }
 
 /// How many literals the commands have.

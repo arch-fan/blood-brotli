@@ -103,15 +103,19 @@ fn symbol_places() -> [u16; 704] {
 @overflow(wrap)
 fn put_ops_codes(mut slab: [u32], mut w: brotli_encode.bits.Writer) {
     if slab.len() < OPS_SIZE { return }
+    // Eight symbols with the same insert are together in both.
+    let zeros = std.simd.u32x8.splat(0)
     let counts = [0u32; 704]
-    for s in 0..COMMANDS {
-        let index = SYMBOL_PLACES[s].to_u64() & 2047
-        counts[s] = slab[OPS_SEEN + index]
-        slab[OPS_SEEN + index] = 0
+    for part in 0..COMMANDS / 8 {
+        let index = SYMBOL_PLACES[part * 8].to_u64() & 2040
+        std.simd.u32x8.store_slice(std.simd.u32x8.load_slice(slab, OPS_SEEN + index), mut counts, part * 8)
+        std.simd.u32x8.store_slice(zeros, mut slab, OPS_SEEN + index)
     }
     let symbols = [0u32; 704]
     put_code(counts, 15, mut w, mut symbols)
-    for s in 0..COMMANDS { slab[OPS_WORDS + (SYMBOL_PLACES[s].to_u64() & 2047)] = symbols[s] }
+    for part in 0..COMMANDS / 8 {
+        std.simd.u32x8.store_slice(std.simd.u32x8.load_slice(symbols, part * 8), mut slab, OPS_WORDS + (SYMBOL_PLACES[part * 8].to_u64() & 2040))
+    }
     let far = [0u32; 64]
     for i in 0..NO_FAR {
         far[i] = slab[OPS_FAR_SEEN + i]
@@ -140,7 +144,7 @@ fn put_ops(len: u64, last: bool, ops: [u8], literals: [u8], taken: u64, mut slab
     count_bytes(literals[0..taken], mut counts)
     let words = [0u32; 256]
     put_code(counts, 14, mut w, mut words)
-    for i in 0..256u64 { slab[OPS_LITERALS + i] = words[i] }
+    let _ = std.slice.copy_from(mut slab[OPS_LITERALS..OPS_SIZE], words)
     put_ops_codes(mut slab, mut w)
     let place = w.place
     put_each_op(ops, literals, slab, mut place, mut w.buf.view_of_mut(), mut w.out)
@@ -262,6 +266,10 @@ fn join_words(a: u64, b: u64, c: u64, d: u64) -> (u64, u64) {
 @inline(never)
 @overflow(wrap)
 fn count_bytes(bytes: [u8], mut counts: [u32]) {
+    if bytes.len() < 256 {
+        for b in bytes { counts[b.to_u64()] += 1 }
+        return
+    }
     // Four rows, because adding to the same number again and again is slow.
     let rows = [0u32; 1024]
     let at: u64 = 0

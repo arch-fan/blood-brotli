@@ -120,14 +120,23 @@ fn symbol_parts() -> [u64; 704] {
     out
 }
 
-/// What each pair of an insert and a copy code costs, extra bits included, given what each
-/// command costs: first with the distance written, then (576 later) with the last one implied.
-@overflow(wrap)
-fn pair_costs(commands: [u32], mut out: Vec<u32>) {
+/// For each pair of an insert and a copy code, the command's symbol, and << 16 its extra bits: first with
+/// the distance written, then (576 later) with the last one implied.
+const PAIRS: [u32; 1152] = pairs()
+
+fn pairs() -> [u32; 1152] {
+    let out = [0u32; 1152]
     for pair in 0..1152u64 {
         let (insert, copy) = (pair % 576 / 24, pair % 24)
-        out.push(commands[command_symbol(insert, copy, pair >= 576)] + (INSERT_EXTRA[insert].to_u32() + COPY_EXTRA[copy].to_u32()) * BIT)
+        out[pair] = command_symbol(insert, copy, pair >= 576).to_u32() | ((INSERT_EXTRA[insert].to_u32() + COPY_EXTRA[copy].to_u32()) << 16)
     }
+    out
+}
+
+/// What each of the [[PAIRS]] costs, extra bits included, given what each command costs.
+@overflow(wrap)
+fn pair_costs(commands: [u32], mut out: Vec<u32>) {
+    for pair in PAIRS { out.push(commands[(pair & 0xffff).to_u64()] + (pair >> 16) * BIT) }
 }
 
 /// How distances are written: NPOSTFIX and NDIRECT.

@@ -10,6 +10,8 @@ struct Blocks {
     count: u64
 }
 
+fn Blocks.none() -> Blocks { Blocks { types: [], lengths: [], count: 0 } }
+
 /// How to look for blocks.
 @derive(Copy)
 struct Splitting {
@@ -66,11 +68,19 @@ fn split(symbols: [u16], how: Splitting, tries: u64) -> Blocks {
             counts = Vec.filled(count * size, 0u32)
             for i in 0..n { counts[types[i].to_u64() * size + symbols[i].to_u64()] += 1 }
         }
-        let all = histograms(counts, size, how.alphabet)
-        let used: u64 = 0
-        for h in all { if !h.seen.is_empty() { used += 1 } }
-        let codes = histograms(counts, how.alphabet, how.alphabet)
-        let bits = populations(if how.contexts > 1 { joined(codes, 64, 256) } else { codes }, how.alphabet)
+        let codes = if how.contexts > 1 { counts.clone() } else { [] }
+        let all = Histograms.new(move counts, size, how.contexts)
+        let rows = all.some()
+        let used = rows.len()
+        let bits: u64 = 0
+        if how.contexts > 1 {
+            let each = Histograms.new(move codes, how.alphabet, 1)
+            let some = each.some()
+            let left = each.joined(some.clone(), some, 64, 256)
+            bits = each.population(left)
+        } else {
+            bits = all.population(rows)
+        }
         for i in 1..n { if types[i] != types[i - 1] { bits += how.switch_cost << 8 } }
         bits += (TYPE_BITS << 16) * used
         if bits < least {
@@ -79,19 +89,16 @@ fn split(symbols: [u16], how: Splitting, tries: u64) -> Blocks {
         }
         if used < 2 { break }
         // Fewer types: half of them while there are many, then a quarter less at a time.
-        let fewer = join_alike(move all, if used > 12 { used / 2 } else { used - 1 - used / 4 }, false)
-        count = fewer.len()
-        counts = Vec.filled(count * size, 0u32)
-        for t in 0..count {
-            for s in fewer[t].seen { counts[t * size + s.to_u64()] = fewer[t].counts[s.to_u64()] }
-        }
+        all.join_alike(mut rows, if used > 12 { used / 2 } else { used - 1 - used / 4 }, false)
+        count = rows.len()
+        counts = all.only(rows).counts
     }
     blocks_of(best)
 }
 
 /// The runs of equal types, which are numbered again in order of appearance.
 fn blocks_of(types: Vec<u8>) -> Blocks {
-    let out = Blocks { types: [], lengths: [], count: 0 }
+    let out = Blocks.none()
     let number: Vec<u32> = Vec.filled(256, NEVER)
     for i in 0..types.len() {
         if i == 0 || types[i] != types[i - 1] {

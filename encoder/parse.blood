@@ -371,7 +371,7 @@ fn Path.parse_chunk(
     p.count = 0
     let literals = costs.literals.view_of()[from - costs.from..]
     let counts = copies.counts.view_of()[from - copies.from..]
-    let pairs: Vec<u32> = []
+    let pairs: Vec<u32> = Vec.with_capacity(costs.commands.len() / COMMANDS * PAIRS.len())
     for t in 0..costs.commands.len() / COMMANDS { pair_costs(costs.commands.view_of()[t * COMMANDS..(t + 1) * COMMANDS], mut pairs) }
     let cheapest = NEVER
     for c in costs.commands { cheapest = std.num.min(cheapest, c) }

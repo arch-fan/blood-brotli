@@ -7,40 +7,93 @@ pub const MOST: u64 = 704
 /// Low bits of a leaf, with its symbol; the rest is its count.
 const SYMBOL_BITS: u64 = 16
 
+/// Which of the 64 counts from `at` on are not 0, a bit for each one. There may be fewer.
+@inline
+@overflow(wrap)
+pub fn which(counts: [u32], at: u64) -> u64 {
+    let out: u64 = 0
+    if at + 64 > counts.len() {
+        for k in at..counts.len() { if counts[k] > 0 { out |= 1 << (k - at) } }
+        return out
+    }
+    let some = counts[at..at + 64]
+    if some.len() < 64 { return 0 }
+    // Most of them often are 0.
+    let zeros = std.simd.u32x8.splat(0)
+    let any = zeros
+    for k in 0..8u64 { any = any | std.simd.u32x8.load_slice(some, 8 * k) }
+    if (any == zeros).bitmask() == 255 { return 0 }
+    for k in 0..8u64 { out |= ((std.simd.u32x8.load_slice(some, 8 * k) == zeros).bitmask().to_u64() ^ 255) << (8 * k) }
+    out
+}
+
+/// Which of the 64 lengths from `at` on are not 0, as [[which]].
+@inline
+@overflow(wrap)
+fn which_lengths(lengths: [u8], at: u64) -> u64 {
+    let out: u64 = 0
+    if at + 64 > lengths.len() {
+        for k in at..lengths.len() { if lengths[k] > 0 { out |= 1 << (k - at) } }
+        return out
+    }
+    let zeros = std.simd.u8x32.splat(0)
+    let low = (std.simd.u8x32.load(lengths, at) == zeros).bitmask().to_u64()
+    let high = (std.simd.u8x32.load(lengths, at + 32) == zeros).bitmask().to_u64()
+    (low | (high << 32)) ^ std.u64.MAX
+}
+
+/// How many symbols have room in what stays small.
+const FEW: u64 = 64
+
 /// Sets `out` to the code lengths that make a short message, none over `limit`: the shortest one
 /// if the limit doesn't matter. Absent symbols get 0, and a symbol alone gets 1. Returns how many
 /// symbols there are.
 @overflow(wrap)
 pub fn lengths(counts: [u32], limit: u64, mut out: [u8]) -> u64 {
+    let n: u64 = 0
+    let from: u64 = 0
+    while from < counts.len() {
+        n += which(counts, from).popcount()
+        from += 64
+    }
+    // Mostly there are few, and clearing room for more takes longer than all the rest.
+    if n <= FEW {
+        let leaves = [0u64; 64]
+        let nodes = [0u64; 64]
+        lengths_in(counts, limit, mut out, mut leaves, mut nodes)
+    } else {
+        let leaves = [0u64; 704]
+        let nodes = [0u64; 704]
+        lengths_in(counts, limit, mut out, mut leaves, mut nodes)
+    }
+    n
+}
+
+/// What [[lengths]] does, with room for the symbols there are in `leaves` and `nodes`.
+@overflow(wrap)
+fn lengths_in(counts: [u32], limit: u64, mut out: [u8], mut leaves: [u64], mut nodes: [u64]) {
+    out.fill(0)
     // The leaves, lightest first.
-    let leaves = [0u64; 1024]
     let n: u64 = 0
     let all: u64 = 0
-    let size = std.num.min(counts.len(), out.len())
-    let i: u64 = 0
-    while i < size {
-        // Most of them often are 0.
-        if i + 8 <= size && (std.simd.u32x8.load_slice(counts, i) == std.simd.u32x8.splat(0)).bitmask() == 255 {
-            std.bytes.store_u64_le_slice(mut out, i, 0)
-            i += 8
-            continue
+    let from: u64 = 0
+    while from < counts.len() {
+        let some = which(counts, from)
+        while some != 0 {
+            let i = from + some.trailing_zeros()
+            some &= some - 1
+            let count = counts[i].to_u64()
+            leaves[n] = (count << SYMBOL_BITS) | i
+            all |= count
+            n += 1
         }
-        let end = std.num.min(i + 8, size)
-        while i < end {
-            out[i] = 0
-            // Written anyway, and it stays only if there is one.
-            leaves[n & 1023] = (counts[i].to_u64() << SYMBOL_BITS) | i
-            all |= counts[i].to_u64()
-            n += if counts[i] > 0 { 1 } else { 0 }
-            i += 1
-        }
+        from += 64
     }
     if n == 1 { out[leaves[0] & 0xffff] = 1 }
-    if n < 2 { return n }
-    if n <= 24 { insertion_sort(mut leaves, n) } else { radix_sort(mut leaves, n, 64 - all.leading_zeros()) }
+    if n < 2 { return }
+    if n <= 24 { insertion_sort(mut leaves, n) } else { radix_sort(mut leaves, mut nodes, n, 64 - all.leading_zeros()) }
     // The nodes in the order they are made, which is that of their weights. Each one takes the
     // place of its weight with its parent once it has one, and that with its depth at the end.
-    let nodes = [0u64; 704]
     let leaf: u64 = 0
     let node: u64 = 0
     for next in 0..n - 1 {
@@ -84,7 +137,6 @@ pub fn lengths(counts: [u32], limit: u64, mut out: [u8]) -> u64 {
         }
         depth -= 1
     }
-    n
 }
 
 @overflow(wrap)
@@ -100,10 +152,9 @@ fn insertion_sort(mut xs: [u64], n: u64) {
     }
 }
 
-/// Sorts by counts of up to `bits` bits. Leaves with the same one stay in order.
+/// Sorts by counts of up to `bits` bits, with room in `other`. Leaves with the same one stay in order.
 @overflow(wrap)
-fn radix_sort(mut xs: [u64], n: u64, bits: u64) {
-    let other = [0u64; 704]
+fn radix_sort(mut xs: [u64], mut other: [u64], n: u64, bits: u64) {
     let shift = SYMBOL_BITS
     while shift < SYMBOL_BITS + bits {
         let starts = [0u32; 256]
@@ -134,30 +185,31 @@ pub const LENGTH_SHIFT: u64 = 16
 pub fn words(lengths: [u8], mut out: [u32]) {
     let used = [0u32; 16]
     let size = std.num.min(lengths.len(), out.len())
-    let i: u64 = 0
-    while i < size {
-        if i + 8 <= size && std.bytes.load_u64_le(lengths, i) == 0 {
-            i += 8
-            continue
+    let some = lengths[0..size]
+    let from: u64 = 0
+    while from < size {
+        let left = which_lengths(some, from)
+        while left != 0 {
+            used[(some[from + left.trailing_zeros()] & 15).to_u64()] += 1
+            left &= left - 1
         }
-        used[(lengths[i] & 15).to_u64()] += 1
-        i += 1
+        from += 64
     }
-    used[0] = 0
     let next = [0u32; 16]
     for bits in 1..16u64 { next[bits] = (next[bits - 1] + used[bits - 1]) << 1 }
-    i = 0
-    while i < size {
-        if i + 8 <= size && std.bytes.load_u64_le(lengths, i) == 0 {
-            std.simd.u32x8.store_slice(std.simd.u32x8.splat(0), mut out, i)
-            i += 8
-            continue
+    out.fill(0)
+    from = 0
+    while from < size {
+        let left = which_lengths(some, from)
+        while left != 0 {
+            let i = from + left.trailing_zeros()
+            left &= left - 1
+            let len = (some[i] & 15).to_u64()
+            let code = next[len]
+            next[len] = code + 1
+            out[i] = (code.reverse_bits() >> ((32 - len) & 31).to_u32()) | (len << LENGTH_SHIFT).to_u32()
         }
-        let len = (lengths[i] & 15).to_u64()
-        let code = next[len]
-        next[len] = code + if len > 0 { 1 } else { 0 }
-        out[i] = (code.reverse_bits() >> ((32 - len) & 31).to_u32()) | (len << LENGTH_SHIFT).to_u32()
-        i += 1
+        from += 64
     }
 }
 

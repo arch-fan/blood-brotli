@@ -4,7 +4,8 @@ namespace brotli_encode.cost
 /// Fraction bits of [[log2]].
 pub const LOG_BITS: u64 = 16
 
-const SIZE: u64 = 4096
+/// Up to here, the logarithms are in tables.
+pub const SIZE: u64 = 4096
 const LOG2: [u32; 4097] = log2_table()
 
 @overflow(wrap)
@@ -53,6 +54,11 @@ fn n_log2_table() -> [u32; 4097] {
 @overflow(wrap)
 pub fn n_log2(n: u64) -> u64 { if n <= SIZE { N_LOG2[n].to_u64() } else { n * log2(n) } }
 
+/// How much n log2(n) grows from `x` and `y` to `both`, their sum, which is in the table.
+@inline(always)
+@overflow(wrap)
+pub fn lost_few(x: u64, y: u64, both: u64) -> u64 { N_LOG2[both].to_u64() - N_LOG2[x].to_u64() - N_LOG2[y].to_u64() }
+
 /// Bits that an ideal code spends on symbols with these counts, with [[LOG_BITS]] fraction
 /// bits.
 @overflow(wrap)
@@ -67,14 +73,15 @@ pub fn entropy(counts: [u32]) -> u64 {
     if all > sum { all - sum } else { 0 }
 }
 
+@inline(always)
+fn price(bits: u64) -> u32 { std.num.clamp(bits >> 8, 256, 14 * 256).to_u32() }
+
 /// Appends what each symbol costs in a code for these counts, in 1/256 of a bit.
 @overflow(wrap)
 pub fn prices(counts: [u32], mut out: Vec<u32>) {
     let total: u64 = 0
     for c in counts { total += c.to_u64() }
     let all = log2(total)
-    for c in counts {
-        let bits = if c == 0 { all + (2 << LOG_BITS) } else { all - log2(c.to_u64()) }
-        out.push(std.num.clamp(bits >> 8, 256, 14 * 256).to_u32())
-    }
+    let absent = price(all + (2 << LOG_BITS))
+    for c in counts { out.push(if c == 0 { absent } else { price(all - log2(c.to_u64())) }) }
 }

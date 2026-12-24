@@ -198,7 +198,7 @@ fn Rich.codes(mut r: Rich, blocks: Blocks, mode: u64, across: bool) -> Groups {
     if across || all.len() > RICH_CODES { r.merger.join(mut all, RICH_CODES) }
     // Numbered in order of appearance. Empty ones follow the one before.
     let number: Vec<u32> = Vec.filled(r.merger.into.len(), NEVER)
-    let out = Groups { group: Vec.with_capacity(own.len()), count: 0, counts: [] }
+    let out = Groups { group: Vec.with_capacity(own.len()), count: 0, counts: [], left: 0 }
     let current: u32 = 0
     for h in own {
         if h != NEVER {
