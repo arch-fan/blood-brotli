@@ -7,6 +7,10 @@ namespace conformance
 
 const WORK_DIR: str = "target/conformance"
 
+/// How much memory a process may have, in KiB: about twice what the largest case takes. Without a limit, an encoder
+/// that never stops asking for more leaves the computer without any, long before the time of its case ends.
+const MOST_MEMORY: u64 = 1 << 20
+
 priv struct Args {
     jobs: u64 = 6
     /// Stop after the first round with failures.
@@ -135,14 +139,16 @@ priv fn run_round(args: Args, cases: Vec<Case>, spans: Vec<Span>, mut verdicts: 
     let program = std.sys.Process.self_path() catch { e => fail Failed { why: "$e" } }
     let cmds: Vec<std.sys.Command> = []
     for span in spans {
-        let cmd = std.sys.command(program)
-        cmd.args = args.texts.clone()
+        let cmd = std.sys.command("sh")
+        cmd.args = ["-c", "ulimit -v $MOST_MEMORY && exec \"$$@\"", "sh"]
         let first = cases[span.from]
         if first.job is .Memory {
             // glibc may hold on to memory that it is given back, more of it as time goes by, which looks
             // like a leak. This way it returns every buffer over 128 KiB to the system.
-            cmd = std.sys.command("env")
-            cmd.args = ["GLIBC_TUNABLES=glibc.malloc.mmap_threshold=131072", program.clone(), "--memory", first.name.clone()]
+            for word in ["env", "GLIBC_TUNABLES=glibc.malloc.mmap_threshold=131072", program.clone(), "--memory", first.name.clone()] { cmd.args.push(word.clone()) }
+        } else {
+            cmd.args.push(program.clone())
+            for text in args.texts { cmd.args.push(text.clone()) }
         }
         for word in ["--worker", "${span.from}", "${span.to}"] { cmd.args.push(word.clone()) }
         // Many times what it should take, but some end for a case that never does.
