@@ -6,9 +6,9 @@ cd "$(dirname "$0")/.."
 root=$PWD out=target/capi
 mkdir -p "$out/lib" "$out/include/brotli"
 cp capi/encode.h "$out/include/brotli/encode.h"
-tools/blood build capi --emit staticlib -o "$out/lib/libblood_brotli.a"
+tools/blood build brotli-c --emit staticlib -o "$out/lib/libblood_brotli.a"
 # Blood names no target when it links a shared library, and zig would then take the glibc of this machine.
 target="-target x86_64-linux-gnu.2.28"
 # nodelete: the memory of a thread is freed when it ends, by code of the library, which has to be there still.
 export BLOOD_CC_SHARED="$target -Wl,-soname,libblood_brotli.so -Wl,-z,nodelete -Wl,--version-script=$root/capi/exports.map"
-tools/blood build capi --emit cdylib -o "$out/lib/libblood_brotli.so"
+tools/blood build brotli-c --emit cdylib -o "$out/lib/libblood_brotli.so"
