@@ -1,6 +1,6 @@
 #!/bin/sh
 # Releases the next version (`mise run bump --auto`): its tag, which is all that Blood needs to
-# install it, and its page on GitHub. Only from an up-to-date main, once its tests pass on GitHub
+# install it, and its page on GitHub, with the library for C. Only from an up-to-date main, once its tests pass on GitHub
 # Actions (.github/workflows/tests.yml), which nothing else starts. While they run, it measures the README's tables.
 #
 # It uses the GitHub account that `gh` has, so no token has to be kept anywhere else.
@@ -41,7 +41,13 @@ if [ -n "$run" ]; then
   gh run watch "$run" --compact --exit-status || die "The tests of $head do not pass: nothing was released"
 fi
 
+# Before the tag, which can't be taken back.
+tools/capi-package "${next#v}"
+package=target/capi/libblood_brotli-${next#v}-linux-x86_64.tar.gz
+
 cog bump "$@"
 tag=$(git describe --tags --exact-match)
-notes=$(cog changelog --at "$tag")
-gh release create "$tag" --verify-tag --title "$tag" --notes "$notes"
+notes="$(cog changelog --at "$tag")
+
+$(cat tools/capi-notes.md)"
+gh release create "$tag" --verify-tag --title "$tag" --notes "$notes" "$package" "$package.sha256"

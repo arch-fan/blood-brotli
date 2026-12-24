@@ -75,10 +75,12 @@ version.
 
 ## Use from C
 
-`mise run capi` builds the same encoder as a library for C, for Linux on x86-64, in `target/capi`:
-`lib/libblood_brotli.a`, `lib/libblood_brotli.so` and `include/brotli/encode.h`. The functions are those of Google's
-`libbrotlienc`, with the same names and types, so a program that uses that one can change to this one without
-changes in its code, but for what is missing here:
+The same encoder is also a library for C, for Linux on x86-64: `lib/libblood_brotli.a`, `lib/libblood_brotli.so` and
+`include/brotli/encode.h`. Each [release](https://github.com/arch-fan/blood-brotli/releases) has them in
+`libblood_brotli-X.Y.Z-linux-x86_64.tar.gz`, from 0.4.0 on, and `mise run capi` builds them in `target/capi`.
+
+The functions are those of Google's `libbrotlienc`, with the same names and types, so a program that uses that one can
+change to this one without changes in its code, but for what is missing here:
 
 ```c
 #include <brotli/encode.h>
@@ -89,8 +91,8 @@ if (!BrotliEncoderCompress(5, BROTLI_DEFAULT_WINDOW, BROTLI_DEFAULT_MODE, text_s
 ```
 
 ```sh
-cc app.c -Itarget/capi/include target/capi/lib/libblood_brotli.a -lm -lpthread -ldl
-cc app.c -Itarget/capi/include -Ltarget/capi/lib -lblood_brotli
+cc app.c -Iinclude lib/libblood_brotli.a -lm -lpthread -ldl
+cc app.c -Iinclude -Llib -lblood_brotli
 ```
 
 It has streams too, with `BrotliEncoderCompressStream` and the rest, and any thread can use them, one at a time.
@@ -198,8 +200,8 @@ the caches in `target/`.
 
 Commits follow [Conventional Commits](https://www.conventionalcommits.org), and the next version comes
 from them. `mise run bump --auto` runs the tests of `main` on GitHub Actions and, if they pass, writes it
-in `package.blood`, tags it, pushes both and writes the release on GitHub. Blood needs no more than the
-tag to install it. Nothing else runs the tests there, not even a push.
+in `package.blood`, tags it, pushes both and writes the release on GitHub, with the library for C, which it builds
+here. Blood needs no more than the tag to install it. Nothing else runs the tests there, not even a push.
 
 ## License
 
