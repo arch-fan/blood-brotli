@@ -34,7 +34,7 @@ if [ -z "$passed" ]; then
 fi
 
 # Meanwhile, the tables of the README, which go in the commit of the version (cog.toml).
-echo "Measuring against Google's encoder, in some five minutes: better with nothing else running"
+echo "Measuring against Google's encoder, in some five minutes, on a core reserved for it"
 tools/readme-tables measure
 
 if [ -n "$run" ]; then

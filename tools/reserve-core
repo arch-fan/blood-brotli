@@ -1,0 +1,32 @@
+#!/bin/sh
+# Prints the fastest core, and reserves it for the process PID and those that it starts:
+#   reserve-core PID
+# Nothing else of this computer runs there until they end, nor in the other thread of that core. It is a cgroup with
+# an isolated partition, of Linux, and needs root: sudo asks for the password. The core is given back however they end.
+# Fails if it can't reserve it.
+set -eu
+pid=$1 dir=/sys/fs/cgroup/blood-brotli cpus=/sys/devices/system/cpu
+core=$(cd "$cpus" 2>/dev/null && grep -s . cpu*/cpufreq/cpuinfo_max_freq | sort -t: -k2,2nr | sed -n '1s/^cpu\([0-9]*\).*/\1/p') || core=
+core=${core:-0}
+echo "$core"
+
+die() { echo "reserve-core: $*" >&2; exit 1; }
+grep -qsw cpuset /sys/fs/cgroup/cgroup.subtree_control || die "this system has no cgroups with cpuset"
+command -v sudo >/dev/null || die "there is no sudo"
+grep -qsx "populated 1" "$dir/cgroup.events" && die "something else is measuring on it"
+echo "Reserving core $core, which needs root" >&2
+sudo sh -c '
+  dir=$1 threads=$2 pid=$3
+  # One that nobody uses any more.
+  rmdir "$dir" 2>/dev/null
+  mkdir "$dir" || exit 1
+  echo "$threads" >"$dir/cpuset.cpus" && echo isolated >"$dir/cpuset.cpus.partition"
+  state=$(cat "$dir/cpuset.cpus.partition")
+  if [ "$state" != isolated ] || ! echo "$pid" >"$dir/cgroup.procs"; then
+    echo "the partition is $state" >&2
+    rmdir "$dir"
+    exit 1
+  fi
+  trap "" HUP INT TERM
+  (while grep -qsx "populated 1" "$dir/cgroup.events"; do sleep 1; done; rmdir "$dir") </dev/null >/dev/null 2>&1 &
+' reserve-core "$dir" "$(cat "$cpus/cpu$core/topology/thread_siblings_list")" "$pid" || die "could not reserve core $core"

@@ -2,7 +2,7 @@
 # The tables of the README that compare this encoder with Google's:
 #   readme-tables measure        measures all of it, in some five minutes, into target/readme-tables.md
 #   readme-tables write VERSION  puts that in README.md, between its marks
-# `mise run bump` does both, so that each version has its own numbers. Nothing else should be running.
+# `mise run bump` does both, so that each version has its own numbers. Measuring fails if it can't reserve a core.
 set -eu
 cd "$(dirname "$0")/.."
 tables=target/readme-tables.md

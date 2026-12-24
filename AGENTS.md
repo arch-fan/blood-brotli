@@ -10,7 +10,9 @@ this repository.
 - `mise run conformance`: Google's test suite and thousands of generated cases
   (`docs/conformance.md`). Run it after any change to the encoder.
 - `mise run compare`: size, time and memory per level against Google's encoder. `mise run bump` measures it
-  too, for the tables of the README (`tools/readme-tables`): do not edit them.
+  too, for the tables of the README (`tools/readme-tables`): do not edit them. Both reserve a core while they measure
+  (`tools/reserve-core`), and `sudo` asks for the password: without it, `bump` stops and releases nothing.
+  Do not compile anything else meanwhile: the heat slows down all the cores.
 - `mise run capi`: the library for C, in `target/capi`. `mise run capi-test` builds it and tests it with programs in
   C. Run it after any change to `capi/`, to the encoder or to `tools/blood-cc`.
 - `mise run agents`: installs the official Blood skill in `.claude/skills/blood`. Read it
