@@ -1,7 +1,7 @@
 /// Google's tests of the encoder, case by case and with the same parameters and limits.
 namespace conformance
 
-const LEVELS: [u8; 4] = [1, 6, 9, 11]
+const LEVELS: [brotli_encode.Level; 4] = [1, 6, 9, 11]
 
 /// CMakeLists.txt: `roundtrip/*`.
 priv fn add_cmake(mut out: Vec<Case>) needs { std.sys.Fs } fails { Failed } {
@@ -17,7 +17,7 @@ priv fn add_cmake(mut out: Vec<Case>) needs { std.sys.Fs } fails { Failed } {
         while (1 << window_log) - 16 < len { window_log += 1 }
         for level in LEVELS {
             let calls = Calls.Push { size: 1 << 19, flush: false }
-            let work = Encode { input: .File(file.clone()), opts: .{ level, window_log }, calls }
+            let work = Encode { input: .File(file.clone()), opts: .{ level, window_log: brotli_encode.WindowLog(window_log) }, calls }
             out.push(encode_case("cmake", "roundtrip/$file/$level", len, move work))
         }
     }
@@ -28,13 +28,15 @@ const PYTHON_FILES: [str; 8] = [
     "empty", "10x10y", "alice29.txt", "random_org_10k.bin", "mapsdatazrh", "ukkonooa", "cp1251-utf16le", "cp852-utf8",
 ]
 
+const PYTHON_WINDOWS: [brotli_encode.WindowLog; 4] = [10, 15, 20, 24]
+
 /// python/tests/compress_test.py and python/tests/compressor_test.py.
 priv fn add_python(mut out: Vec<Case>) needs { std.sys.Fs } fails { Failed } {
     for file in PYTHON_FILES {
         let path = "tests/testdata/$file"
         let len = file_size(path)?
         for level in LEVELS {
-            for window_log in [10u64, 15, 20, 24] {
+            for window_log in PYTHON_WINDOWS {
                 let work = Encode { input: .File(path.clone()), opts: .{ level, window_log } }
                 out.push(encode_case("python-compress", "$file quality $level lgwin $window_log", len, move work))
             }
@@ -122,7 +124,7 @@ priv fn add_java(mut out: Vec<Case>) needs { std.sys.Fs } fails { Failed } {
     for entry in corpus.entries() {
         // One test in Java.
         for window_log in 10..23u64 {
-            let work = Encode { input: .Corpus(entry.path.clone()), opts: .{ level: 6, window_log } }
+            let work = Encode { input: .Corpus(entry.path.clone()), opts: .{ level: 6, window_log: brotli_encode.WindowLog(window_log) } }
             out.push(encode_case("java-encoder", "EncoderTest.${entry.path} window $window_log", entry.uncompressed_size, move work))
         }
     }

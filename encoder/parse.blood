@@ -66,7 +66,7 @@ fn Copies.count(c: Copies, i: u64, n: u64) -> u64 {
 /// then words.
 @overflow(wrap)
 fn Copies.collect(
-    mut c: Copies, mut tree: brotli_encode.matches.Tree, mut shelf: Shelf, shared: Shared, data: [u8], from: u64, to: u64, whole: bool, how: Level, reach: u64, lost: u64,
+    mut c: Copies, mut tree: brotli_encode.matches.Tree, mut shelf: Shelf, shared: Shared, data: [u8], from: u64, to: u64, whole: bool, how: Settings, reach: u64, lost: u64,
 ) {
     c.from = from
     c.counts.clear()
@@ -331,7 +331,7 @@ fn chunk_end(from: u64, to: u64) -> u64 { if to - from <= CHUNK + CHUNK / 4 { to
 /// Appends the cheapest commands for `data[from..to]`. `recent` holds the last distances before it,
 /// and is updated.
 fn Path.parse(
-    mut p: Path, data: [u8], shared: Shared, from: u64, to: u64, reach: u64, how: Level, starts: u64, copies: Copies, costs: Costs, mut recent: [u32; 4],
+    mut p: Path, data: [u8], shared: Shared, from: u64, to: u64, reach: u64, how: Settings, starts: u64, copies: Copies, costs: Costs, mut recent: [u32; 4],
     mut out: Vec<Command>,
 ) {
     let at = from
@@ -367,7 +367,7 @@ fn append_commands(mut out: Vec<Command>, more: Vec<Command>, joins: bool) {
 /// The cheapest commands for `data[from..to]`. `recent` holds the last distances before it.
 @overflow(wrap)
 fn Path.parse_chunk(
-    mut p: Path, data: [u8], shared: Shared, from: u64, to: u64, reach: u64, how: Level, starts: u64, copies: Copies, costs: Costs, recent: [u32; 4],
+    mut p: Path, data: [u8], shared: Shared, from: u64, to: u64, reach: u64, how: Settings, starts: u64, copies: Copies, costs: Costs, recent: [u32; 4],
 ) -> Vec<Command> {
     let n = to - from
     for c in mut p.costs { c = NEVER }
@@ -505,7 +505,7 @@ fn near_code_bits() -> [u16; 256] {
 /// Tries every copy at position `i`, those from `first` to `last` in the list, after the literals from each of the best starts.
 @overflow(wrap)
 fn step(
-    data: [u8], shared: Shared, from: u64, i: u64, n: u64, reach: u64, how: Level, starts: u64, list: [u8], first: u64, last: u64, costs: Costs, literals: u32, pairs: [u32], far_row: u64,
+    data: [u8], shared: Shared, from: u64, i: u64, n: u64, reach: u64, how: Settings, starts: u64, list: [u8], first: u64, last: u64, costs: Costs, literals: u32, pairs: [u32], far_row: u64,
     cheapest: u32, mut p: Path,
 ) {
     let at = from + i

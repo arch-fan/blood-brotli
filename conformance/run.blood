@@ -78,10 +78,10 @@ priv fn encode(input: [u8], dict: [u8], opts: brotli_encode.EncodeOptions, calls
     let piece: Vec<u8> = []
     try {
         if calls is .Whole {
-            stream = if dict.len() == 0 { brotli_encode.compress_with_options(input, opts)? } else { brotli_encode.compress_with_dict_options(input, d, opts)? }
+            stream = if dict.len() == 0 { brotli_encode.compress_with_options(input, opts) } else { brotli_encode.compress_with_dict_options(input, d, opts) }
             return Encoded { stream, flushes }
         }
-        let e = if dict.len() == 0 { brotli_encode.Encoder.with_options(opts)? } else { brotli_encode.Encoder.with_dict(opts, d)? }
+        let e = if dict.len() == 0 { brotli_encode.Encoder.with_options(opts) } else { brotli_encode.Encoder.with_dict(opts, d) }
         let at: u64 = 0
         let i: u64 = 0
         loop {
@@ -198,7 +198,7 @@ priv fn check_memory(opts: brotli_encode.EncodeOptions, dict: bool, warm_up: u64
     // may need larger buffers at any time, and here only what the encoder keeps makes it grow.
     let piece = mixed_bytes(((1 << opts.window_log >> 20) + 1) << 20, opts.window_log)
     let d = if dict { brotli_encode.Dict.raw_content(piece[..100000]) } else { brotli_encode.Dict.raw_content([]) }
-    let e = brotli_encode.Encoder.with_dict(opts, d) catch { e => fail Failed { why: "$e" } }
+    let e = brotli_encode.Encoder.with_dict(opts, d)
     let out: Vec<u8> = []
     let total: u64 = 0
     let (before, after) = (0u64, 0u64)

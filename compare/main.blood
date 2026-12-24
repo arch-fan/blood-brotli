@@ -10,7 +10,7 @@ namespace compare
 
 const TESTDATA: str = "target/google-brotli/tests/testdata"
 const GOOGLE: str = "target/brotli-ref"
-const WINDOW_LOG: u64 = 24
+const WINDOW_LOG: brotli_encode.WindowLog = 24
 /// Times are measured again up to so many times while they add up to less than this.
 const RUNS: u64 = 15
 const ENOUGH_NS: u64 = 1_000_000_000
@@ -124,7 +124,7 @@ priv fn start(who: Who, file: str, level: u64) -> Cost needs { std.sys.Fs, std.s
 priv fn compress(words: Vec<str>) needs { std.sys.Fs } fails { Failed } {
     let level = std.num.parse_u64(words[1]) catch { _ => fail Failed { why: "no level" } }
     let size_hint = size_of_file(words[2])?
-    let e = brotli_encode.Encoder.with_options(.{ level: level.to_u8(), window_log: WINDOW_LOG, size_hint }) catch { e => fail Failed { why: "$e" } }
+    let e = brotli_encode.Encoder.with_options(.{ level: brotli_encode.Level(level.to_u8()), window_log: WINDOW_LOG, size_hint })
     try {
         let input = std.sys.Fs.open(words[2], .Read)?
         defer std.sys.close_quiet(move input)

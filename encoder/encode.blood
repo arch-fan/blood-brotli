@@ -12,7 +12,7 @@ const TINY: u64 = 1 << 12
 /// What goes from one meta-block to the next.
 struct Core {
     level: u64
-    how: Level
+    how: Settings
     /// Whether [[Fast]] or [[Quick]] do it.
     plain: bool
     window_log: u64

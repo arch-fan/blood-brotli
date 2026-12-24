@@ -25,11 +25,19 @@ blood pkg add github:arch-fan/blood-brotli@vX.Y.Z --name=brotli_encode
 let small = brotli_encode.compress(data)
 
 // Another level, to a new vector or at the end of one.
-let page = brotli_encode.compress_level(data, 5)?
-let size = brotli_encode.compress_level_into(data, 5, mut out)?
+let page = brotli_encode.compress_level(data, 5)
+let size = brotli_encode.compress_level_into(data, 5, mut out)
 
-// All the options. Values out of range fail with an EncodeError.
-let big = brotli_encode.compress_with_options(data, brotli_encode.EncodeOptions { level: 9, window_log: 24 })?
+// All the options.
+let big = brotli_encode.compress_with_options(data, brotli_encode.EncodeOptions { level: 9, window_log: 24 })
+```
+
+Compressing cannot fail. A level over 11 or a window that is not from 10 to 24 does not compile, and
+a number that is only known when the program runs has to be checked first:
+
+```blood
+let .Some(level) = brotli_encode.Level.check(config.level) else { fail BadConfig { why: "levels go from 0 to 11" } }
+let page = brotli_encode.compress_level(data, level)
 ```
 
 A dictionary is any text that the decoder also has, such as the previous version of a file. The
@@ -46,7 +54,7 @@ dictionary, not on how long the stream is. If you know about how long it will be
 `size_hint`: short streams take less memory then.
 
 ```blood
-let e = brotli_encode.Encoder.with_options(brotli_encode.EncodeOptions { level: 5 })?
+let e = brotli_encode.Encoder.with_options(brotli_encode.EncodeOptions { level: 5 })
 let out: Vec<u8> = []
 e.push("hello, ", mut out)?
 e.flush(mut out)?

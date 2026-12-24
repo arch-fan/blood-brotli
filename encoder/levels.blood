@@ -14,7 +14,7 @@ enum Division {
     Best
 }
 
-struct Level {
+struct Settings {
     /// The most data in a meta-block.
     block: u64
     /// The largest distance.
@@ -48,36 +48,36 @@ struct Level {
     margin: u32 = 0
 }
 
-const LEVELS: [Level; 12] = [
-    Level { block: 3 << 15, reach: (1 << 17) - 16 }
-    Level { block: 1 << 15, reach: (1 << 18) - 16 }
-    Level { block: 1 << 15 }
-    Level { block: 1 << 15 }
-    Level { block: 1 << 17 }
-    Level { block: 1 << 17 }
-    Level { block: 1 << 17 }
-    Level { block: 1 << 17 }
-    Level { block: 1 << 17 }
-    Level { block: 1 << 17 }
-    Level { block: 1 << 17, division: .Good, rounds: 1, depth: 16, long_copy: 150, starts: 2, margin: 2 }
-    Level { block: 1 << 20, division: .Best, rounds: 2, depth: 64, long_copy: 325, starts: 5, margin: 16 }
+const LEVELS: [Settings; 12] = [
+    Settings { block: 3 << 15, reach: (1 << 17) - 16 }
+    Settings { block: 1 << 15, reach: (1 << 18) - 16 }
+    Settings { block: 1 << 15 }
+    Settings { block: 1 << 15 }
+    Settings { block: 1 << 17 }
+    Settings { block: 1 << 17 }
+    Settings { block: 1 << 17 }
+    Settings { block: 1 << 17 }
+    Settings { block: 1 << 17 }
+    Settings { block: 1 << 17 }
+    Settings { block: 1 << 17, division: .Good, rounds: 1, depth: 16, long_copy: 150, starts: 2, margin: 2 }
+    Settings { block: 1 << 20, division: .Best, rounds: 2, depth: 64, long_copy: 325, starts: 5, margin: 16 }
 ]
 
 /// What levels up to 9 do with a dictionary from the caller.
-const GIVEN: [Level; 10] = [
-    Level { block: 1 << 17, division: .Whole, bits: 14, width: 5, recents: 1, patience: 32 }
-    Level { block: 1 << 17, division: .Whole, bits: 16, width: 5, recents: 1, patience: 64 }
-    Level { block: 1 << 17, division: .Whole, bits: 16, width: 5, recents: 1, delays: 1, words: true }
-    Level { block: 1 << 17, division: .Whole, bits: 16, ways_log: 1, width: 5, recents: 1, delays: 4, words: true }
-    Level { block: 1 << 18, bits: 16, ways_log: 2, width: 5, recents: 4, delays: 4, words: true }
-    Level { block: 1 << 18, bits: 15, ways_log: 4, recents: 4, delays: 4, words: true, depth: 8 }
-    Level { block: 1 << 18, bits: 15, ways_log: 5, recents: 4, delays: 4, words: true, depth: 8 }
-    Level { block: 1 << 19, division: .Good, bits: 15, ways_log: 6, recents: 10, delays: 4, words: true, depth: 16 }
-    Level { block: 1 << 19, division: .Good, bits: 15, ways_log: 7, recents: 10, delays: 4, words: true, depth: 16 }
-    Level { block: 1 << 19, division: .Good, bits: 15, ways_log: 8, recents: 16, delays: 4, patience: 512, words: true, depth: 32 }
+const GIVEN: [Settings; 10] = [
+    Settings { block: 1 << 17, division: .Whole, bits: 14, width: 5, recents: 1, patience: 32 }
+    Settings { block: 1 << 17, division: .Whole, bits: 16, width: 5, recents: 1, patience: 64 }
+    Settings { block: 1 << 17, division: .Whole, bits: 16, width: 5, recents: 1, delays: 1, words: true }
+    Settings { block: 1 << 17, division: .Whole, bits: 16, ways_log: 1, width: 5, recents: 1, delays: 4, words: true }
+    Settings { block: 1 << 18, bits: 16, ways_log: 2, width: 5, recents: 4, delays: 4, words: true }
+    Settings { block: 1 << 18, bits: 15, ways_log: 4, recents: 4, delays: 4, words: true, depth: 8 }
+    Settings { block: 1 << 18, bits: 15, ways_log: 5, recents: 4, delays: 4, words: true, depth: 8 }
+    Settings { block: 1 << 19, division: .Good, bits: 15, ways_log: 6, recents: 10, delays: 4, words: true, depth: 16 }
+    Settings { block: 1 << 19, division: .Good, bits: 15, ways_log: 7, recents: 10, delays: 4, words: true, depth: 16 }
+    Settings { block: 1 << 19, division: .Good, bits: 15, ways_log: 8, recents: 16, delays: 4, patience: 512, words: true, depth: 32 }
 ]
 
 /// What to do for `level` with the caller's dictionary, if there is one.
-fn level_for(level: u8, shared: Shared) -> Level {
+fn level_for(level: u8, shared: Shared) -> Settings {
     if level < 10 && !shared.bytes.is_empty() { GIVEN[level.to_u64()].clone() } else { LEVELS[level.to_u64()].clone() }
 }

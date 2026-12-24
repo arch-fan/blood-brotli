@@ -13,16 +13,29 @@ pub const MIN_WINDOW_LOG: u64 = 10
 /// The largest window that RFC 7932 allows: 16 MiB.
 pub const MAX_WINDOW_LOG: u64 = 24
 
-/// How to compress. Every field has a default, and values out of range are refused with an
-/// [[EncodeError]], not clamped.
+/// How hard to compress: from 0, the fastest, to 11, the smallest output.
+///
+/// A literal out of range does not compile, and neither does a number that is only known when the
+/// program runs, until it is checked: `Level.check(n)` returns an `Option<Level>`, `Level(n)` traps if
+/// it is not one, and inside of `if n <= MAX_LEVEL { .. }` any `u8` is a level. The same goes for
+/// [[WindowLog]].
+pub type Level = u8 where self <= MAX_LEVEL
+
+/// log2 of a window, from 10 to 24.
+pub type WindowLog = u64 where self >= MIN_WINDOW_LOG && self <= MAX_WINDOW_LOG
+
+impl std.Show for Level { fn show(x: Level, mut s: str) { s.push_u64(x.to_u64()) } }
+impl std.Show for WindowLog { fn show(x: WindowLog, mut s: str) { s.push_u64(x) } }
+
+/// How to compress. Every field has a default.
 @derive(Copy, Eq, Show)
 pub struct EncodeOptions {
     /// From 0, the fastest, to 11, the smallest output.
-    pub level: u8 = 11
-    /// log2 of the window, from 10 to 24: copies reach back `2^window_log - 16` bytes. The
-    /// decoder may need that much memory. Inputs that are given whole and fit in a smaller
-    /// window declare that one.
-    pub window_log: u64 = 22
+    pub level: Level = 11
+    /// log2 of the window: copies reach back `2^window_log - 16` bytes. The decoder may need that much
+    /// memory. Inputs that are given whole and fit in a smaller window declare that one, of 64 KiB at
+    /// least.
+    pub window_log: WindowLog = 22
     /// About how many bytes an [[Encoder]] will be given, or 0 if nobody knows: with few, it takes
     /// less memory. Any number may come after all.
     pub size_hint: u64 = 0
@@ -31,10 +44,6 @@ pub struct EncodeOptions {
 /// Why the encoder refused a call. It wrote nothing.
 @derive(Copy, Eq, Show)
 pub enum EncodeError {
-    /// `EncodeOptions.level` is over 11.
-    InvalidLevel
-    /// `EncodeOptions.window_log` is not from 10 to 24.
-    InvalidWindow
     /// The stream already ended with [[Encoder.finish]].
     Finished
 }
@@ -68,25 +77,25 @@ pub fn compress_into(input: [u8], mut out: Vec<u8>) -> u64 {
 }
 
 /// Compresses `input` at a level from 0 to 11, with the standard window.
-pub fn compress_level(input: [u8], level: u8) -> Vec<u8> fails { EncodeError } {
-    compress_with_options(input, EncodeOptions { level })?
+pub fn compress_level(input: [u8], level: Level) -> Vec<u8> {
+    compress_with_options(input, EncodeOptions { level })
 }
 
 /// Appends to `out` what [[compress_level]] returns, and returns how many bytes that is.
-pub fn compress_level_into(input: [u8], level: u8, mut out: Vec<u8>) -> u64 fails { EncodeError } {
-    compress_with_options_into(input, EncodeOptions { level }, mut out)?
+pub fn compress_level_into(input: [u8], level: Level, mut out: Vec<u8>) -> u64 {
+    compress_with_options_into(input, EncodeOptions { level }, mut out)
 }
 
 /// Compresses `input` with `opts`.
-pub fn compress_with_options(input: [u8], opts: EncodeOptions) -> Vec<u8> fails { EncodeError } {
+pub fn compress_with_options(input: [u8], opts: EncodeOptions) -> Vec<u8> {
     let out: Vec<u8> = []
-    let _ = compress_with_options_into(input, opts, mut out)?
+    let _ = compress_with_options_into(input, opts, mut out)
     out
 }
 
 /// Appends to `out` what [[compress_with_options]] returns, and returns how many bytes that is.
-pub fn compress_with_options_into(input: [u8], opts: EncodeOptions, mut out: Vec<u8>) -> u64 fails { EncodeError } {
-    compress_with_dict_options_into(input, no_dict(), opts, mut out)?
+pub fn compress_with_options_into(input: [u8], opts: EncodeOptions, mut out: Vec<u8>) -> u64 {
+    compress_with_dict_options_into(input, no_dict(), opts, mut out)
 }
 
 /// Compresses `input` with the standard options and copies from `dict`. Decoding takes the same
@@ -98,9 +107,9 @@ pub fn compress_with_dict(input: [u8], dict: Dict) -> Vec<u8> {
 }
 
 /// Compresses `input` with `opts` and copies from `dict`. Decoding takes the same dictionary.
-pub fn compress_with_dict_options(input: [u8], dict: Dict, opts: EncodeOptions) -> Vec<u8> fails { EncodeError } {
+pub fn compress_with_dict_options(input: [u8], dict: Dict, opts: EncodeOptions) -> Vec<u8> {
     let out: Vec<u8> = []
-    let _ = compress_with_dict_options_into(input, dict, opts, mut out)?
+    let _ = compress_with_dict_options_into(input, dict, opts, mut out)
     out
 }
 
@@ -108,8 +117,7 @@ pub fn compress_with_dict_options(input: [u8], dict: Dict, opts: EncodeOptions) 
 /// that is.
 pub fn compress_with_dict_options_into(
     input: [u8], dict: Dict, opts: EncodeOptions, mut out: Vec<u8>,
-) -> u64 fails { EncodeError } {
-    check_options(opts)?
+) -> u64 {
     encode_whole(input, dict, opts, mut out)
 }
 
@@ -120,7 +128,7 @@ pub fn compress_with_dict_options_into(
 /// depends on the level, the window and the dictionary, and never on how long the stream is.
 ///
 /// ```blood
-/// let e = brotli_encode.Encoder.with_options(brotli_encode.EncodeOptions { level: 5 })?
+/// let e = brotli_encode.Encoder.with_options(brotli_encode.EncodeOptions { level: 5 })
 /// let out: Vec<u8> = []
 /// e.push("hello, ", mut out)?
 /// e.flush(mut out)?
@@ -137,15 +145,13 @@ pub struct Encoder {
 pub fn Encoder.new() -> Encoder { new_encoder(EncodeOptions.standard(), no_dict()) }
 
 /// An encoder with `opts`.
-pub fn Encoder.with_options(opts: EncodeOptions) -> Encoder fails { EncodeError } {
-    check_options(opts)?
+pub fn Encoder.with_options(opts: EncodeOptions) -> Encoder {
     new_encoder(opts, no_dict())
 }
 
 /// An encoder with `opts` that copies from `dict`, which it clones. Decoding takes the same
 /// dictionary.
-pub fn Encoder.with_dict(opts: EncodeOptions, dict: Dict) -> Encoder fails { EncodeError } {
-    check_options(opts)?
+pub fn Encoder.with_dict(opts: EncodeOptions, dict: Dict) -> Encoder {
     new_encoder(opts, dict.clone())
 }
 
@@ -169,11 +175,6 @@ pub fn Encoder.finish(mut e: Encoder, mut out: Vec<u8>) fails { EncodeError } {
     if e.finished { fail .Finished }
     e.finished = true
     e.stream.finish(e.dict.shared, mut out)
-}
-
-priv fn check_options(opts: EncodeOptions) fails { EncodeError } {
-    if opts.level > MAX_LEVEL { fail .InvalidLevel }
-    if opts.window_log < MIN_WINDOW_LOG || opts.window_log > MAX_WINDOW_LOG { fail .InvalidWindow }
 }
 
 priv fn no_dict() -> Dict { Dict { shared: brotli_encode.core.Shared.none() } }

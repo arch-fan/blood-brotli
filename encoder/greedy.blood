@@ -21,7 +21,7 @@ struct Found {
 }
 
 struct Greedy {
-    how: Level
+    how: Settings
     table: brotli_encode.matches.Table
     /// How often the static dictionary was tried and had something: where it hardly does, it is
     /// tried no more.
@@ -30,7 +30,7 @@ struct Greedy {
 }
 
 /// For `size` bytes of data, or more if `size` is the window.
-fn Greedy.new(move how: Level, size: u64) -> Greedy {
+fn Greedy.new(move how: Settings, size: u64) -> Greedy {
     let table = brotli_encode.matches.Table.for_size(size, how.bits, how.ways_log, how.width)
     Greedy { how, table, tried: 0, useful: 0 }
 }

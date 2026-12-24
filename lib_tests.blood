@@ -16,18 +16,23 @@ test "compressing at once" {
 }
 
 test "every level and window" {
-    for level in 0..12u8 { check_decodes(compress_level(TEXT, level)?, TEXT)? }
-    for window_log in 10..25u64 { check_decodes(compress_with_options(TEXT, EncodeOptions { window_log })?, TEXT)? }
+    for level in 0..12u8 { check_decodes(compress_level(TEXT, Level(level)), TEXT)? }
+    for window_log in 10..25u64 { check_decodes(compress_with_options(TEXT, EncodeOptions { window_log: WindowLog(window_log) }), TEXT)? }
 }
 
-test "options out of range are refused" {
-    assert (try compress_level(TEXT, 12)).err() == .Some(.InvalidLevel)
-    assert (try compress_with_options(TEXT, EncodeOptions { window_log: 9 })).err() == .Some(.InvalidWindow)
-    assert (try compress_with_options(TEXT, EncodeOptions { window_log: 25 })).err() == .Some(.InvalidWindow)
+test "numbers out of range are not levels or windows" {
+    // A literal like `compress_level(TEXT, 12)` does not compile.
+    assert Level.check(12) is .None && WindowLog.check(9) is .None && WindowLog.check(25) is .None
+    assert Level.check(MAX_LEVEL) is .Some(_) && WindowLog.check(MIN_WINDOW_LOG) is .Some(_)
+    let asked: u8 = TEXT.len().to_u8()
+    // In here, it is a level without more.
+    if asked <= MAX_LEVEL { check_decodes(compress_level(TEXT, asked), TEXT)? }
+    check_decodes(compress_level(TEXT, Level.check(asked) ?? Level(MAX_LEVEL)), TEXT)?
+    assert "${EncodeOptions { level: 5 }}" == "EncodeOptions { level: 5, window_log: 22, size_hint: 0 }"
 }
 
 test "after a flush, all of the input so far can be decoded" {
-    let e = Encoder.with_options(EncodeOptions { level: 5 })?
+    let e = Encoder.with_options(EncodeOptions { level: 5 })
     let out: Vec<u8> = []
     let sent = ""
     for piece in ["first", "", "second", "third"] {
@@ -56,8 +61,8 @@ test "nothing comes after the end" {
 
 const LEVELS_TRIED: [u8; 5] = [0, 3, 5, 9, 11]
 
-priv fn check_levels(data: [u8]) fails { brotli.Error, EncodeError } {
-    for level in LEVELS_TRIED { check_decodes(compress_level(data, level)?, data)? }
+priv fn check_levels(data: [u8]) fails { brotli.Error } {
+    for level in LEVELS_TRIED { check_decodes(compress_level(data, Level(level)), data)? }
 }
 
 test "small inputs" {
@@ -68,7 +73,7 @@ test "small inputs" {
 }
 
 test "nothing takes one byte" {
-    for level in 0..12u8 { assert compress_level("", level)?.len() == 1 }
+    for level in 0..12u8 { assert compress_level("", Level(level)).len() == 1 }
 }
 
 test "every byte" {
@@ -103,7 +108,7 @@ priv fn lines(size: u64) -> Vec<u8> {
 test "a stream much longer than its window takes little memory" {
     let data = lines(400_000)
     for level in [1u8, 5, 10] {
-        let e = Encoder.with_options(EncodeOptions { level, window_log: 12 })?
+        let e = Encoder.with_options(EncodeOptions { level: Level(level), window_log: 12 })
         let out: Vec<u8> = []
         let at: u64 = 0
         while at < data.len() {
@@ -124,9 +129,9 @@ test "what the dictionary has takes a few bytes" {
     let dict = Dict.raw_content(data)
     assert dict.content() == data
     for level in 0..12u8 {
-        let out = compress_with_dict_options(data, dict, EncodeOptions { level })?
+        let out = compress_with_dict_options(data, dict, EncodeOptions { level: Level(level) })
         assert out.len() < 20
-        let e = Encoder.with_dict(EncodeOptions { level }, dict)?
+        let e = Encoder.with_dict(EncodeOptions { level: Level(level) }, dict)
         let streamed: Vec<u8> = []
         e.push(data, mut streamed)?
         e.finish(mut streamed)?
@@ -157,7 +162,7 @@ test "every level with text, with bytes and with both" {
     both.append_copy(lines(50_000))
     for level in 0..12u8 {
         for data in [lines(200_000), records.clone(), both.clone()] {
-            check_decodes(compress_level(data, level)?, data)?
+            check_decodes(compress_level(data, Level(level)), data)?
         }
     }
 }
@@ -170,7 +175,7 @@ test "a stream takes any data, whatever the size hint" {
     for size_hint in [1u64, 100_000, 253_000, 50_000_000] {
         for level in 0..12u8 {
             for window_log in [10u64, 16, 22] {
-                let e = Encoder.with_options(EncodeOptions { level, window_log, size_hint })?
+                let e = Encoder.with_options(EncodeOptions { level: Level(level), window_log: WindowLog(window_log), size_hint })
                 let out: Vec<u8> = []
                 e.push(data.view_of()[..100_000], mut out)?
                 e.push(data.view_of()[100_000..100_010], mut out)?
@@ -192,7 +197,7 @@ test "copies inside of longer ones, across the pieces that the slowest levels ta
         data.append_copy(data.view_of()[i * 700..i * 700 + 11_000].to_vec())
         data.push(i.to_u8())
     }
-    for level in [10u8, 11] { check_decodes(compress_level(data, level)?, data)? }
+    for level in [10u8, 11] { check_decodes(compress_level(data, Level(level)), data)? }
 }
 
 test "noise takes a few bytes more than it has, and its copies are found all the same" {
@@ -203,14 +208,14 @@ test "noise takes a few bytes more than it has, and its copies are found all the
     mixed.append_copy(once)
     mixed.append_copy(lines(20_000))
     for level in 0..12u8 {
-        let out = compress_level(once, level)?
+        let out = compress_level(once, Level(level))
         assert out.len() <= once.len() + 20
         check_decodes(out, once)?
-        let both = compress_level(twice, level)?
+        let both = compress_level(twice, Level(level))
         // Level 0 does not reach that far.
         assert level == 0 || both.len() < once.len() + 2000
         check_decodes(both, twice)?
-        check_decodes(compress_level(mixed, level)?, mixed)?
+        check_decodes(compress_level(mixed, Level(level)), mixed)?
     }
 }
 
@@ -221,7 +226,7 @@ test "words of Brotli's dictionary inside of noise" {
         data.push_bytes(word)
         data.append_copy(noise(31_768, 6))
         data.append_copy(lines(50_000))
-        for level in 0..12u8 { check_decodes(compress_level(data, level)?, data)? }
+        for level in 0..12u8 { check_decodes(compress_level(data, Level(level)), data)? }
     }
 }
 
@@ -229,7 +234,7 @@ test "flushes of a few bytes, for much longer than the window" {
     let data = lines(12_000)
     for step in [1u64, 3, 4, 5, 17] {
         for level in 0..12u8 {
-            let e = Encoder.with_options(EncodeOptions { level, window_log: 10 })?
+            let e = Encoder.with_options(EncodeOptions { level: Level(level), window_log: 10 })
             let out: Vec<u8> = []
             let at: u64 = 0
             while at < data.len() {
@@ -244,7 +249,7 @@ test "flushes of a few bytes, for much longer than the window" {
     }
     // With a dictionary, which the official decoder does not read.
     for level in 0..12u8 {
-        let e = Encoder.with_dict(EncodeOptions { level, window_log: 10 }, Dict.raw_content("line has things"))?
+        let e = Encoder.with_dict(EncodeOptions { level: Level(level), window_log: 10 }, Dict.raw_content("line has things"))
         let out: Vec<u8> = []
         for i in 0..3000u64 {
             e.push(data.view_of()[2 * i..2 * i + 2], mut out)?
