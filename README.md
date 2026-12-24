@@ -69,27 +69,28 @@ Against Google's encoder (v1.2.1), with the 24 files of its tests that are not c
 
 | Level | Size | Google | Difference | Time | Google | Memory | Google |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 0 | 7175022 | 7215077 | −0.56 % | 0.026 s | 0.034 s | 4.1 MB | 4.3 MB |
-| 1 | 6632413 | 7079390 | −6.31 % | 0.038 s | 0.046 s | 4.5 MB | 5.0 MB |
-| 2 | 6547660 | 7805038 | −16.11 % | 0.055 s | 0.074 s | 16.5 MB | 21.7 MB |
-| 3 | 6493097 | 7776915 | −16.51 % | 0.059 s | 0.080 s | 16.5 MB | 21.6 MB |
-| 4 | 5252861 | 7651037 | −31.34 % | 0.100 s | 0.147 s | 19.6 MB | 33.3 MB |
-| 5 | 4935710 | 7018858 | −29.68 % | 0.144 s | 0.181 s | 19.4 MB | 30.8 MB |
-| 6 | 4682263 | 7018637 | −33.29 % | 0.170 s | 0.211 s | 21.1 MB | 32.6 MB |
-| 7 | 4470394 | 6697019 | −33.25 % | 0.281 s | 0.724 s | 24.9 MB | 37.6 MB |
-| 8 | 4383376 | 6683872 | −34.42 % | 0.423 s | 1.132 s | 27.1 MB | 45.3 MB |
-| 9 | 4262396 | 6229179 | −31.57 % | 0.674 s | 2.939 s | 32.9 MB | 61.5 MB |
-| 10 | 4152580 | 4912735 | −15.47 % | 5.075 s | 20.199 s | 37.4 MB | 170.7 MB |
-| 11 | 3833268 | 3904964 | −1.84 % | 11.043 s | 27.004 s | 160.6 MB | 178.8 MB |
+| 0 | 7175013 | 7215077 | −0.56 % | 0.026 s | 0.034 s | 4.1 MB | 4.3 MB |
+| 1 | 6631620 | 7079390 | −6.32 % | 0.038 s | 0.046 s | 4.6 MB | 5.1 MB |
+| 2 | 6546877 | 7805038 | −16.12 % | 0.055 s | 0.074 s | 16.5 MB | 21.7 MB |
+| 3 | 6492430 | 7776915 | −16.52 % | 0.059 s | 0.080 s | 16.5 MB | 21.6 MB |
+| 4 | 5252741 | 7651037 | −31.35 % | 0.099 s | 0.146 s | 19.5 MB | 33.3 MB |
+| 5 | 4934282 | 7018858 | −29.70 % | 0.139 s | 0.178 s | 19.5 MB | 30.8 MB |
+| 6 | 4681289 | 7018637 | −33.30 % | 0.165 s | 0.214 s | 21.2 MB | 32.6 MB |
+| 7 | 4470589 | 6697019 | −33.25 % | 0.270 s | 0.729 s | 25.0 MB | 37.6 MB |
+| 8 | 4382397 | 6683872 | −34.43 % | 0.404 s | 1.161 s | 27.1 MB | 45.3 MB |
+| 9 | 4262691 | 6229179 | −31.57 % | 0.635 s | 2.877 s | 32.8 MB | 61.5 MB |
+| 10 | 4134055 | 4912735 | −15.85 % | 5.044 s | 20.489 s | 36.5 MB | 170.8 MB |
+| 11 | 3813954 | 3904964 | −2.33 % | 11.322 s | 29.140 s | 157.7 MB | 178.7 MB |
 
 Each encoder runs as a process of its own that knows the size of the file. The time is that of the
 processor for all the files, on one fast core of an Intel Core Ultra 5 125U, and the memory is the
 most that the process had for any of them. `mise run compare` measures all of it again.
 
-One of the files, `bb.binast`, is 12 of those 15 MB. Without it, the output is from 0.2 % (level 11)
-to 3.5 % (level 5) smaller than Google's, and it still takes less time and memory at every level: at 0
-and 1, about 8 % less time. The exceptions are inputs of a few KB or less, where starting is most of
-the work: Google's encoder can be faster at levels 0, 1, 10 and 11, and takes up to 0.2 MB less memory.
+One of the files, `bb.binast`, is 12 of those 15 MB. Without it, the output is from 0.3 % (level 11)
+to 3.5 % (level 5) smaller than Google's, and it still takes less time and memory at every level, though at 0
+and 1 only a few percent less time. The exceptions are small inputs, where starting is most of the work:
+Google's encoder can be faster with a few KB or less at levels 0 and 1, and with up to about 16 KB at
+level 10, and takes up to 0.2 MB less memory at levels 0 and 1.
 
 ## Develop
 
