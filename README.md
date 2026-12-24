@@ -132,42 +132,43 @@ Version 0.4.0 against Google's 1.2.1, on one core of an Intel Core Ultra 5 125U,
 
 | Level | Size | Google | Difference | Time | Google | Memory | Google |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 0 | 7175013 | 7215077 | −0.56 % | 0.0242 s | 0.0330 s | 4.1 MB | 4.3 MB |
-| 1 | 6631620 | 7079390 | −6.32 % | 0.0598 s | 0.0683 s | 4.6 MB | 5.0 MB |
-| 2 | 6546877 | 7805038 | −16.12 % | 0.182 s | 0.238 s | 16.5 MB | 21.7 MB |
-| 3 | 6492430 | 7776915 | −16.52 % | 0.0988 s | 0.134 s | 16.5 MB | 21.6 MB |
-| 4 | 5252741 | 7651037 | −31.35 % | 0.135 s | 0.188 s | 19.5 MB | 33.3 MB |
-| 5 | 4934282 | 7018858 | −29.70 % | 0.172 s | 0.215 s | 19.4 MB | 30.7 MB |
-| 6 | 4681289 | 7018637 | −33.30 % | 0.177 s | 0.222 s | 21.1 MB | 32.6 MB |
-| 7 | 4470589 | 6697019 | −33.25 % | 0.278 s | 0.711 s | 24.9 MB | 37.6 MB |
-| 8 | 4382397 | 6683872 | −34.43 % | 0.420 s | 1.187 s | 27.1 MB | 45.3 MB |
-| 9 | 4262691 | 6229179 | −31.57 % | 0.667 s | 3.001 s | 32.8 MB | 61.6 MB |
-| 10 | 4134055 | 4912735 | −15.85 % | 6.475 s | 22.525 s | 36.6 MB | 170.8 MB |
-| 11 | 3813954 | 3904964 | −2.33 % | 12.451 s | 29.682 s | 157.6 MB | 178.7 MB |
+| 0 | 7175013 | 7215077 | −0.56 % | 0.0277 s | 0.0354 s | 4.1 MB | 4.3 MB |
+| 1 | 6631620 | 7079390 | −6.32 % | 0.0372 s | 0.0456 s | 4.6 MB | 5.1 MB |
+| 2 | 6546877 | 7805038 | −16.12 % | 0.0546 s | 0.0738 s | 16.5 MB | 21.7 MB |
+| 3 | 6492430 | 7776915 | −16.52 % | 0.0587 s | 0.0798 s | 16.5 MB | 21.6 MB |
+| 4 | 5252741 | 7651037 | −31.35 % | 0.0992 s | 0.145 s | 19.5 MB | 33.3 MB |
+| 5 | 4934282 | 7018858 | −29.70 % | 0.141 s | 0.177 s | 19.4 MB | 30.8 MB |
+| 6 | 4681289 | 7018637 | −33.30 % | 0.166 s | 0.212 s | 21.1 MB | 32.6 MB |
+| 7 | 4470589 | 6697019 | −33.25 % | 0.272 s | 0.690 s | 24.9 MB | 37.6 MB |
+| 8 | 4382397 | 6683872 | −34.43 % | 0.413 s | 1.125 s | 27.1 MB | 45.3 MB |
+| 9 | 4262691 | 6229179 | −31.57 % | 0.653 s | 2.881 s | 32.8 MB | 61.6 MB |
+| 10 | 4134055 | 4912735 | −15.85 % | 5.082 s | 20.586 s | 36.6 MB | 170.8 MB |
+| 11 | 3813954 | 3904964 | −2.33 % | 11.149 s | 27.064 s | 157.7 MB | 178.7 MB |
 
 Without `bb.binast`, which is 12 of those 15 MB:
 
 | Level | Size | Google | Difference | Time | Google | Memory | Google |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 0 | 819051 | 837942 | −2.25 % | 0.0042 s | 0.0044 s | 3.5 MB | 3.8 MB |
-| 1 | 753420 | 771620 | −2.36 % | 0.0257 s | 0.0256 s | 3.8 MB | 4.1 MB |
-| 2 | 740518 | 747277 | −0.90 % | 0.0381 s | 0.0460 s | 3.8 MB | 4.3 MB |
-| 3 | 731778 | 742315 | −1.42 % | 0.0207 s | 0.0245 s | 3.8 MB | 4.2 MB |
-| 4 | 706766 | 728080 | −2.93 % | 0.0232 s | 0.0310 s | 4.7 MB | 6.0 MB |
-| 5 | 677992 | 702701 | −3.52 % | 0.0336 s | 0.0429 s | 5.4 MB | 6.9 MB |
-| 6 | 676463 | 694816 | −2.64 % | 0.0331 s | 0.0480 s | 5.4 MB | 8.0 MB |
-| 7 | 672890 | 688979 | −2.34 % | 0.0347 s | 0.0667 s | 5.4 MB | 13.8 MB |
-| 8 | 671071 | 686100 | −2.19 % | 0.0415 s | 0.0942 s | 5.5 MB | 22.1 MB |
-| 9 | 670348 | 683859 | −1.98 % | 0.0475 s | 0.153 s | 5.8 MB | 38.5 MB |
-| 10 | 644865 | 649364 | −0.69 % | 1.877 s | 2.411 s | 9.2 MB | 13.7 MB |
-| 11 | 637096 | 638949 | −0.29 % | 1.504 s | 2.760 s | 17.4 MB | 19.3 MB |
+| 0 | 819051 | 837942 | −2.25 % | 0.0075 s | 0.0076 s | 3.5 MB | 3.8 MB |
+| 1 | 753420 | 771620 | −2.36 % | 0.0084 s | 0.0092 s | 3.8 MB | 4.1 MB |
+| 2 | 740518 | 747277 | −0.90 % | 0.0125 s | 0.0149 s | 3.8 MB | 4.3 MB |
+| 3 | 731778 | 742315 | −1.42 % | 0.0138 s | 0.0164 s | 3.8 MB | 4.2 MB |
+| 4 | 706766 | 728080 | −2.93 % | 0.0185 s | 0.0241 s | 4.7 MB | 6.0 MB |
+| 5 | 677992 | 702701 | −3.52 % | 0.0278 s | 0.0353 s | 5.4 MB | 6.9 MB |
+| 6 | 676463 | 694816 | −2.64 % | 0.0298 s | 0.0433 s | 5.4 MB | 8.0 MB |
+| 7 | 672890 | 688979 | −2.34 % | 0.0348 s | 0.0659 s | 5.4 MB | 13.8 MB |
+| 8 | 671071 | 686100 | −2.19 % | 0.0415 s | 0.0934 s | 5.5 MB | 22.1 MB |
+| 9 | 670348 | 683859 | −1.98 % | 0.0490 s | 0.160 s | 5.8 MB | 38.6 MB |
+| 10 | 644865 | 649364 | −0.69 % | 0.596 s | 0.791 s | 9.2 MB | 13.7 MB |
+| 11 | 637096 | 638949 | −0.29 % | 1.048 s | 2.019 s | 17.4 MB | 19.4 MB |
 
 <!-- to here -->
 
 Each encoder is a process of its own that reads a file, whose size it knows, and writes another one. They
-take turns on the same core. The time is that of the processor for all the files: for each one, the least
-of three runs or more, without what an empty file takes. The memory is the most that the process had for any of
-them. `mise run compare` measures all of it again, and each release does it for these tables.
+take turns on the same core, which is reserved: no other program runs there. The time is that of the processor
+for all the files: for each one, the least of three runs or more, without what an empty file takes. The memory is
+the most that the process had for any of them. `mise run compare` measures all of it again, and each release does it
+for these tables. Reserving the core needs Linux and root, so `sudo` asks for the password.
 
 Small inputs, where starting is most of the work, are the exception: Google's encoder can be faster with a few
 KB or less at levels 0 and 1, and with up to about 16 KB at level 10, and takes up to 0.2 MB less memory at
