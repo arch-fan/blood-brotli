@@ -240,7 +240,12 @@ pub struct Table {
     hash_shift: u64
     // log2 of how many positions each hash has.
     ways_log: u64
+    // The positions of each hash together or, with little data, the last one, which takes less
+    // memory and less time to clear.
     slots: Vec<u32>
+    // With little data, the position before with the same hash, for each position.
+    chain: Vec<u32>
+    chained: bool
     // How many positions each hash was given, to know which one is the oldest.
     given: Vec<u16>
 }
@@ -248,18 +253,40 @@ pub struct Table {
 /// Bytes after a position that [[Table]] looks at.
 pub const HASHED: u64 = 8
 
-/// A table with `2^bits` hashes of `width` bytes and room for `2^ways_log` positions in each.
-pub fn Table.new(bits: u64, ways_log: u64, width: u64) -> Table {
+/// Up to this much data, a [[Table]] has a chain. With more, jumping all over it takes longer.
+const CHAINED: u64 = 1 << 17
+
+/// A table with `2^bits` hashes of `width` bytes and `2^ways_log` positions for each.
+pub fn Table.new(bits: u64, ways_log: u64, width: u64) -> Table { new_table(bits, ways_log, width, .None) }
+
+/// A table for `size` bytes of data, or somewhat more, with up to `2^most_bits` hashes of `width` bytes and
+/// `2^ways_log` positions for each.
+pub fn Table.for_size(size: u64, most_bits: u64, ways_log: u64, width: u64) -> Table {
+    let bits = std.num.min(most_bits, std.num.max(64 - size.leading_zeros(), 8))
+    new_table(bits, ways_log, width, if ways_log > 1 && size <= CHAINED { .Some(size) } else { .None })
+}
+
+/// `chain` is how much data there will be, if the table has a chain.
+fn new_table(bits: u64, ways_log: u64, width: u64, chain: Option<u64>) -> Table {
+    let chained = chain.is_some()
     Table {
         width_shift: 64 - 8 * width
         hash_shift: 64 - bits
         ways_log
-        slots: Vec.filled(1 << (bits + ways_log), 0u32)
-        given: Vec.filled(1 << bits, 0u16)
+        slots: Vec.filled(1 << (bits + if chained { 0 } else { ways_log }), 0u32)
+        chain: Vec.with_capacity(chain.unwrap_or(0))
+        chained
+        given: Vec.filled(if chained || ways_log == 0 { 0 } else { 1 << bits }, 0u16)
     }
 }
 
-pub fn Table.shift(mut t: Table, by: u64) { shift_all(mut t.slots, by.to_u32()) }
+pub fn Table.shift(mut t: Table, by: u64) {
+    shift_all(mut t.slots, by.to_u32())
+    let left = t.chain.len() - std.num.min(by, t.chain.len())
+    for i in 0..left { t.chain[i] = t.chain[by + i] }
+    t.chain.truncate(left)
+    shift_all(mut t.chain, by.to_u32())
+}
 
 /// The hash of the bytes at `at`, which has [[HASHED]] bytes after it.
 @inline
@@ -269,17 +296,33 @@ pub fn Table.hash(t: Table, data: [u8], at: u64) -> u64 {
 }
 
 /// The position plus one that was given `back` turns ago, or 0.
+pub fn Table.seen(t: Table, hash: u64, back: u64) -> u64 {
+    let seen: u64 = 0
+    for turn in 0..back + 1 { if turn == 0 || seen > 0 { seen = t.seen_before(hash, turn, seen) } }
+    seen
+}
+
+/// The same, if `later` is the one given just after it.
 @inline
 @overflow(wrap)
-pub fn Table.seen(t: Table, hash: u64, back: u64) -> u64 {
-    if t.ways_log == 0 { return t.slots[hash].to_u64() }
+pub fn Table.seen_before(t: Table, hash: u64, back: u64, later: u64) -> u64 {
+    if t.chained && back > 0 { return t.chain[later - 1].to_u64() }
+    if t.chained || t.ways_log == 0 { return t.slots[hash].to_u64() }
     let turn = (t.given[hash].to_u64() - 1 - back) & ((1 << t.ways_log) - 1)
     t.slots[(hash << t.ways_log) + turn].to_u64()
 }
 
+/// Makes `at` the last position of `hash`. Positions come in order.
 @inline
 @overflow(wrap)
 pub fn Table.put(mut t: Table, hash: u64, at: u64) {
+    if t.chained {
+        // Those that were left out.
+        for _ in t.chain.len()..at { t.chain.push(0) }
+        t.chain.push(t.slots[hash])
+        t.slots[hash] = at.to_u32() + 1
+        return
+    }
     if t.ways_log == 0 {
         t.slots[hash] = at.to_u32() + 1
         return
@@ -348,23 +391,33 @@ pub fn common_with(other: [u8], a: u64, data: [u8], b: u64, limit: u64) -> u64 {
 @overflow(wrap)
 pub fn Index.find(i: Index, bytes: [u8], data: [u8], at: u64, end: u64, depth: u64, best: u64) -> u64 {
     if at + 4 > end || bytes.len() < 4 { return 0 }
+    let limit = end - at
     let longest = std.num.max(best, 3)
+    if longest >= limit { return 0 }
+    // The last four bytes that a longer copy has at least.
+    let last = std.bytes.load_u32_le(data, at + longest - 3)
     let found: u64 = 0
     let seen = i.last4[hash(std.bytes.load_u32_le(data, at), i.hash_shift)].to_u64()
     let left = depth
     while seen > 0 && left > 0 {
-        let len = common_with(bytes, seen - 1, data, at, end - at)
-        if len > longest {
-            longest = len
-            found = (len << 32) | (bytes.len() + 1 - seen)
+        let from = seen - 1
+        if from + longest < bytes.len() && std.bytes.load_u32_le(bytes, from + longest - 3) == last {
+            let len = common_with(bytes, from, data, at, limit)
+            if len > longest {
+                longest = len
+                found = (len << 32) | (bytes.len() - from)
+                if len == limit { return found }
+                last = std.bytes.load_u32_le(data, at + longest - 3)
+            }
         }
-        seen = i.chain[seen - 1].to_u64()
+        seen = i.chain[from].to_u64()
         left -= 1
     }
-    if at + 16 <= end && bytes.len() >= 16 {
+    // If those were all the places, none with sixteen bytes is left.
+    if seen > 0 && limit >= 16 && bytes.len() >= 16 {
         let long = i.first16[hash16(data, at, i.hash_shift)].to_u64()
         if long > 0 {
-            let len = common_with(bytes, long - 1, data, at, end - at)
+            let len = common_with(bytes, long - 1, data, at, limit)
             if len > longest { found = (len << 32) | (bytes.len() + 1 - long) }
         }
     }

@@ -30,3 +30,11 @@ fn Shared.common(s: Shared, data: [u8], at: u64, near: u64, distance: u64, limit
     if distance - near > s.bytes.len() || distance > FARTHEST { return 0 }
     brotli_encode.matches.common_with(s.bytes, s.bytes.len() - (distance - near), data, at, limit)
 }
+
+/// Whether the bytes that start `back` before the end of the dictionary may be a copy of `len` bytes, or more,
+/// from `at`: whether the last one is the same.
+@inline
+@overflow(wrap)
+fn Shared.may_have(s: Shared, data: [u8], at: u64, back: u64, len: u64) -> bool {
+    back >= len && back <= s.bytes.len() && s.bytes[s.bytes.len() - back + len - 1] == data[at + len - 1]
+}

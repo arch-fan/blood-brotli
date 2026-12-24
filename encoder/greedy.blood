@@ -31,8 +31,8 @@ struct Greedy {
 
 /// For `size` bytes of data, or more if `size` is the window.
 fn Greedy.new(move how: Level, size: u64) -> Greedy {
-    let bits = std.num.min(how.bits, std.num.max(64 - size.leading_zeros(), 8))
-    Greedy { how, table: brotli_encode.matches.Table.new(bits, how.ways_log, how.width), tried: 0, useful: 0 }
+    let table = brotli_encode.matches.Table.for_size(size, how.bits, how.ways_log, how.width)
+    Greedy { how, table, tried: 0, useful: 0 }
 }
 
 /// The distances that the codes 0 to 15 stand for. Those under 1 wrap to very large ones.
@@ -58,7 +58,11 @@ fn Greedy.look(mut g: Greedy, shared: Shared, data: [u8], at: u64, end: u64, rea
     for k in 0..g.how.recents {
         let distance = distances[k]
         if distance == 0 || distance > farthest { continue }
-        if best.len < limit && distance <= near && data[at + best.len] != data[at + best.len - distance] { continue }
+        if distance > near {
+            if !shared.may_have(data, at, distance - near, std.num.max(best.len, 2)) { continue }
+        } else if best.len < limit && data[at + best.len] != data[at + best.len - distance] {
+            continue
+        }
         let len = shared.common(data, at, near, distance, limit)
         if len < 2 || (len == 2 && k > 1) { continue }
         let points = len.to_i64() * BYTE_POINTS + 15 - NEAR_LOSES[k].to_i64()
@@ -66,8 +70,9 @@ fn Greedy.look(mut g: Greedy, shared: Shared, data: [u8], at: u64, end: u64, rea
     }
     let hash = g.table.hash(data, at)
     let next = if best.len < limit { data[at + best.len] } else { 0 }
+    let seen: u64 = 0
     for back in 0..1u64 << g.how.ways_log {
-        let seen = g.table.seen(hash, back)
+        seen = g.table.seen_before(hash, back, seen)
         if seen == 0 { break }
         let distance = at + 1 - seen
         if distance > near { break }
