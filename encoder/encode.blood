@@ -363,22 +363,22 @@ struct Stream {
     /// About how much data there will be, or 0 if nobody knows.
     size: u64
     /// None until there is something to write, to take only the memory that it needs.
-    core: Vec<Core>
+    core: Vec<Core> = []
     /// How much data the core has room to remember, and how much of the data is gone from `data`.
-    planned: u64
-    gone: u64
+    planned: u64 = 0
+    gone: u64 = 0
     /// Whether level 0 does as level 1, while all the data comes in little flushed pieces.
-    little: bool
+    little: bool = false
     /// How much data was compressed right where it was, without a copy that later data can use.
-    lost: u64
+    lost: u64 = 0
     /// Whether that was the last data, and the core knows nothing of what is in `data`.
-    stale: bool
+    stale: bool = false
     /// The data that can still be copied, and from `from` on, the data to compress.
-    data: Vec<u8>
-    from: u64
+    data: Vec<u8> = []
+    from: u64 = 0
 }
 
-fn Stream.new(level: u8, window_log: u64, size: u64) -> Stream { Stream { level, window_log, size, core: [], planned: 0, gone: 0, little: false, lost: 0, stale: false, data: [], from: 0 } }
+fn Stream.new(level: u8, window_log: u64, size: u64) -> Stream { Stream { level, window_log, size } }
 
 /// Makes the core, if there isn't one, and room for the data to come. `flushed` is whether it is a flush that needs it.
 fn Stream.start(mut s: Stream, shared: Shared, flushed: bool) {
