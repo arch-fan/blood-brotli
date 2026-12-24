@@ -46,8 +46,13 @@ fn near_slot(word: u64, bytes: u64) -> u64 { ((bytes - 2) << SHELF_BITS) + (((wo
 /// distance: each one is longer and farther than the one before. Then `at` can be found too.
 @inline(never)
 @overflow(wrap)
-fn Shelf.find(mut s: Shelf, data: [u8], at: u64, end: u64, reach: u64, mut out: Vec<u64>) {
-    if at + 16 > end { if at + 16 > data.len() { s.find_last(data, at, end, reach, mut out) } else { s.skip(data, at) }; return }
+fn Shelf.find(mut s: Shelf, all: [u8], at: u64, end: u64, reach: u64, mut out: Vec<u64>) {
+    if at + 16 > end {
+        if at + 16 > all.len() { s.find_last(all, at, end, reach, mut out) } else { s.skip(all, at) }
+        return
+    }
+    // Copies end there: comparing up to the end of the data each time takes too long in long runs.
+    let data = all[0..end]
     let tags = s.tags.view_of_mut()
     let positions = s.positions.view_of_mut()
     let near = s.near.view_of_mut()
