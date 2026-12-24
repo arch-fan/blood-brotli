@@ -1,0 +1,30 @@
+#!/bin/sh
+# Builds the library for C, tests it and packs it for a release (tools/bump):
+#   capi-package VERSION   writes target/capi/libblood_brotli-VERSION-linux-x86_64.tar.gz, and its .sha256
+set -eu
+cd "$(dirname "$0")/.."
+[ $# = 1 ] || { echo "usage: capi-package VERSION" >&2; exit 2; }
+out=target/capi name=libblood_brotli-$1-linux-x86_64
+tools/blood pkg fetch
+tools/capi
+tools/google-brotli
+tools/capi-test
+
+dir=$out/$name
+rm -rf "$dir"
+mkdir -p "$dir/lib" "$dir/licenses"
+cp -R "$out/include" "$dir"
+cp "$out/lib/libblood_brotli.a" "$out/lib/libblood_brotli.so" "$dir/lib"
+cp LICENSE LICENSE.brotli "$dir"
+# The libraries have code of Blood's runtime, and of what zig links.
+blood=$(dirname "$(readlink -f "$(command -v blood)")") zig=$(dirname "$(readlink -f "$(command -v zig)")")
+cp "$blood/LICENSE" "$dir/licenses/LICENSE.blood"
+cp "$blood/THIRD-PARTY-NOTICES.md" "$dir/licenses/THIRD-PARTY-NOTICES.blood.md"
+cp "$zig/LICENSE" "$dir/licenses/LICENSE.zig"
+
+# The same files make the same package.
+tar -C "$out" --sort=name --owner=0 --group=0 --numeric-owner --mode=u+rw,go+r,go-w --mtime="@$(git log -1 --format=%ct)" \
+  -cf - "$name" | gzip -9n >"$dir.tar.gz"
+rm -rf "$dir"
+cd "$out"
+sha256sum "$name.tar.gz" | tee "$name.tar.gz.sha256"

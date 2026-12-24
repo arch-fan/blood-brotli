@@ -23,7 +23,7 @@ this repository.
   with it.
 - `mise run bump --auto`: releases the next version, if its tests pass on GitHub Actions, which only
   runs them for this. Its tag publishes it, and Blood's lock files keep it for good, so run it only
-  when you are asked for a release.
+  when you are asked for a release. It also builds, tests and attaches the library for C (`tools/capi-package`).
 
 ## Rules
 
