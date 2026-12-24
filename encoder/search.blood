@@ -346,9 +346,10 @@ fn search_ops(
             // In runs, all but the last few positions are alike.
             if distance < len >> 2 { next = std.num.max(next, stop - 4 * distance) }
             stop = std.num.min(stop, end + 1)
+            let step: u64 = std.num.clamp(len >> 4, 1, 4)
             while next < stop {
                 remember(std.bytes.load_u64_le(data, next), next, how, bits, mut slab, mut tags)
-                next += 1
+                next += step
             }
         } else if stop <= end {
             remember(std.bytes.load_u64_le(data, at + 2), at + 2, how, bits, mut slab, mut tags)
