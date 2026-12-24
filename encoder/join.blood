@@ -205,12 +205,17 @@ fn Histograms.only(h: Histograms, rows: [u32]) -> Histograms {
     out
 }
 
+/// How many histograms there may be before all pairs of them are compared.
+const JOINED: u64 = 2048
+
 /// Joins the rows that save bits together, and to have at most `most`, and returns the ones left. All
 /// pairs are too many, so it does it first within groups, and then with what is left. `places` tells the
 /// groups: each `near` of them are one, and there is a place for each row that has any symbol.
 fn Histograms.joined(mut h: Histograms, move rows: Vec<u32>, places: [u32], near: u64, most: u64) -> Vec<u32> {
     let left: Vec<u32> = []
     let groups: u64 = 0
+    // What is left takes a number for each pair.
+    let each = std.num.clamp(JOINED * near / std.num.max(rows.len(), 1), 1, near)
     let from: u64 = 0
     while from < rows.len() {
         let some: Vec<u32> = []
@@ -219,7 +224,7 @@ fn Histograms.joined(mut h: Histograms, move rows: Vec<u32>, places: [u32], near
             some.push(rows[from])
             from += 1
         }
-        h.join_alike(mut some, near, true)
+        h.join_alike(mut some, each, true)
         for r in some { left.push(r) }
         groups += 1
     }
