@@ -12,7 +12,10 @@ for arg do
     -march=*) arg="-mcpu=$(printf %s "${arg#-march=}" | tr - _)" ;;
     -Wl,--push-state | -Wl,--pop-state | -Wl,--as-needed) continue ;;
     -Wl,-z,pack-relative-relocs | -Wl,-z,nopack-relative-relocs) continue ;;
+    -Wl,--exclude-libs*) continue ;;
   esac
   set -- "$@" "$arg"
 done
+# What Blood has no option for when it links a shared library (tools/capi).
+case " $* " in *" -shared "*) set -- "$@" ${BLOOD_CC_SHARED-} ;; esac
 exec zig cc "$@"

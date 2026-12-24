@@ -7,7 +7,8 @@ A Brotli ([RFC 7932](https://www.rfc-editor.org/rfc/rfc7932)) encoder in pure
 It has the 12 levels of Google's encoder, windows from 1 KiB to 16 MiB, streams with
 `flush`, and dictionaries. It passes the encoder tests of Google's brotli v1.2.1
 ([docs/conformance.md](docs/conformance.md)), and on the files of those tests its output is
-smaller than Google's at every level, in less time and with less memory.
+smaller than Google's at every level, in less time and with less memory. It can also be built as a
+[library for C](#use-from-c), with Google's functions.
 
 ## Install
 
@@ -71,6 +72,44 @@ windows out of range as the nearest one, instead of refusing them.
 
 All the API is in [`lib.blood`](lib.blood). What is in `encoder/` is not part of it, and may change in any
 version.
+
+## Use from C
+
+`mise run capi` builds the same encoder as a library for C, for Linux on x86-64, in `target/capi`:
+`lib/libblood_brotli.a`, `lib/libblood_brotli.so` and `include/brotli/encode.h`. The functions are those of Google's
+`libbrotlienc`, with the same names and types, so a program that uses that one can change to this one without
+changes in its code, but for what is missing here:
+
+```c
+#include <brotli/encode.h>
+
+size_t size = BrotliEncoderMaxCompressedSize(text_size);
+uint8_t* out = malloc(size);
+if (!BrotliEncoderCompress(5, BROTLI_DEFAULT_WINDOW, BROTLI_DEFAULT_MODE, text_size, text, &size, out)) return 1;
+```
+
+```sh
+cc app.c -Itarget/capi/include target/capi/lib/libblood_brotli.a -lm -lpthread -ldl
+cc app.c -Itarget/capi/include -Ltarget/capi/lib -lblood_brotli
+```
+
+It has streams too, with `BrotliEncoderCompressStream` and the rest, and any thread can use them, one at a time.
+What is not as in Google's:
+
+- There are no dictionaries, and no `BrotliEncoderEstimatePeakMemoryUsage`.
+- `BrotliEncoderCreateInstance` returns `NULL` if it is given functions to get memory with. Blood can't use them, and
+  a program that gives them may count on them to free it all. Pass `0, 0, 0`.
+- Windows are of 24 bits at most, and larger ones are taken as 24. The mode, the block size and the distance
+  parameters change nothing.
+- `BrotliEncoderCompressStream` takes all of its input at once and keeps what does not fit in the output until the
+  next call, so memory grows with the size of each piece.
+- The input and the output can't overlap, and there can be 65,535 streams at once.
+- Without memory, functions return an error, and a stream that got one can only be destroyed.
+
+It needs a processor with AVX2 (x86-64-v3): `BLOOD_CPU=generic mise run capi` builds it for any. The `.so` needs
+glibc 2.28 or later, and exports only those functions. The `.a` also has the names of Blood's runtime, so a program can't
+have two static libraries made with Blood. `mise run capi-test` tests both with programs in C, and Google's
+encoder with the same ones. Nobody has tried it on ARM or macOS.
 
 ## Levels
 
@@ -146,6 +185,8 @@ mise run check       # types, lints and tests
 mise run test        # only the tests
 mise run conformance # Google's test suite and many cases more: docs/conformance.md
 mise run compare     # size, time and memory per level against Google's encoder
+mise run capi        # the library for C, in target/capi
+mise run capi-test   # its tests, with programs in C
 mise run google      # Google's brotli, to test against, in target/brotli-ref
 mise run agents      # the Blood skill, for coding agents
 mise run bump --auto # a new version

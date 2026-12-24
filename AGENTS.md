@@ -11,6 +11,8 @@ this repository.
   (`docs/conformance.md`). Run it after any change to the encoder.
 - `mise run compare`: size, time and memory per level against Google's encoder. `mise run bump` measures it
   too, for the tables of the README (`tools/readme-tables`): do not edit them.
+- `mise run capi`: the library for C, in `target/capi`. `mise run capi-test` builds it and tests it with programs in
+  C. Run it after any change to `capi/`, to the encoder or to `tools/blood-cc`.
 - `mise run agents`: installs the official Blood skill in `.claude/skills/blood`. Read it
   before you touch a `.blood` file.
 - `mise run google`: Google's brotli v1.2.1. The sources go in `target/google-brotli` and
@@ -28,6 +30,8 @@ this repository.
 - The library is pure Blood: no FFI, no C and no capabilities (`caps: []`).
 - `pub` is only for `lib.blood`. In `encoder/`, everything is `priv` but for what Blood 0.0.22 does not let
   other files use then: methods, their types, and what another namespace needs. Those go without a mark.
+- FFI is only for `capi/`, a package apart that turns pointers and sizes into calls to `lib.blood`. Its functions
+  do what those of Google's `brotli/encode.h` do: `capi/test.c` has to pass with Google's encoder too.
 - The official decoder, `brotli`, is a dependency of the tests only.
 - Google's brotli is a tool for tests only. Do not copy its files here.
 - Blood reads every folder here except those that start with a dot, `target/` included, and
