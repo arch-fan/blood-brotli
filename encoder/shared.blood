@@ -1,0 +1,32 @@
+/// The caller's dictionary: bytes that the decoder also has before the data, for copies.
+///
+/// A distance that goes past the start of the data, or past the window, goes on in the
+/// dictionary from its end. The words of the static dictionary come after it.
+namespace brotli_encode.core
+
+struct Shared {
+    bytes: Vec<u8>
+    index: brotli_encode.matches.Index
+}
+
+fn Shared.none() -> Shared { Shared { bytes: [], index: brotli_encode.matches.Index.new([]) } }
+
+fn Shared.new(content: [u8]) -> Shared {
+    let bytes: Vec<u8> = Vec.with_capacity(content.len())
+    bytes.push_bytes(content)
+    let index = brotli_encode.matches.Index.new(bytes)
+    Shared { bytes, index }
+}
+
+/// The largest distance there is a code for.
+const FARTHEST: u64 = 0x3ff_fffc
+
+/// How many bytes from `at` are a copy at `distance`, up to `limit`. Distances up to `near`, the
+/// smallest of `at` and the window, are in the data, and the next ones in the dictionary.
+@inline
+@overflow(wrap)
+fn Shared.common(s: Shared, data: [u8], at: u64, near: u64, distance: u64, limit: u64) -> u64 {
+    if distance <= near { return brotli_encode.matches.common(data, at - distance, at, limit) }
+    if distance - near > s.bytes.len() || distance > FARTHEST { return 0 }
+    brotli_encode.matches.common_with(s.bytes, s.bytes.len() - (distance - near), data, at, limit)
+}

@@ -1,0 +1,66 @@
+namespace brotli_encode.prefix
+
+fn lengths_of(counts: [u32], limit: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled(counts.len(), 9u8)
+    let _ = lengths(counts, limit, mut out.view_of_mut())
+    out
+}
+
+test "code lengths fill the code space and respect the limit" {
+    let counts: Vec<u32> = [1, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233, 377, 610, 987, 0, 4]
+    for limit in 5..16u64 {
+        let got = lengths_of(counts, limit)
+        let space: u64 = 0
+        for len in got {
+            assert len.to_u64() <= limit
+            if len > 0 { space += 32768u64 >> len.to_u64() }
+        }
+        assert space == 32768
+        assert got[16] == 0
+    }
+}
+
+test "one and two symbols" {
+    let one: Vec<u32> = [0, 9, 0]
+    assert lengths_of(one, 15) == [0u8, 1u8, 0u8]
+    let two: Vec<u32> = [7, 0, 1]
+    assert lengths_of(two, 15) == [1u8, 0u8, 1u8]
+}
+
+/// What the best code without a limit takes: the weights of all the pairs joined, one by one.
+fn least(counts: [u32]) -> u64 {
+    let left: Vec<u64> = []
+    for c in counts { if c > 0 { left.push(c.to_u64()) } }
+    let sum: u64 = 0
+    while left.len() > 1 {
+        left.sort()
+        let pair = left[0] + left[1]
+        left.drop_front(2)
+        left.push(pair)
+        sum += pair
+    }
+    sum
+}
+
+test "the shortest message, with many symbols and few" {
+    let state: u64 = 1
+    for n in [5u64, 24, 25, 100, 256, 704] {
+        let counts: Vec<u32> = []
+        for _ in 0..n {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+            // Never so unlike that the limit matters.
+            counts.push(((state >> 40) % 1000 + 1000).to_u32() * if state >> 62 == 0 { 30 } else { 1 })
+        }
+        assert size(counts, lengths_of(counts, 15)) == least(counts)
+    }
+}
+
+test "canonical codes" {
+    // The example in RFC 1951, section 3.2.2, with each code's bits reversed.
+    let l: Vec<u8> = [3, 3, 3, 3, 3, 2, 4, 4, 0]
+    let out: Vec<u32> = Vec.filled(9, 0u32)
+    words(l, mut out.view_of_mut())
+    let three: u32 = 3 << 16
+    let four: u32 = 4 << 16
+    assert out == [2 | three, 6 | three, 1 | three, 5 | three, 3 | three, 2 << 16, 7 | four, 15 | four, 0]
+}

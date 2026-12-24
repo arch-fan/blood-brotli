@@ -1,0 +1,11 @@
+/// Size, time and memory against Google's encoder. A package apart for the same reasons as
+/// conformance: it reads files and starts processes. `mise run compare` runs it.
+Package {
+    name: "compare"
+    entry: "compare.main"
+    caps: [.Env, .Fs, .Process, .Stdio]
+    // The standard library starts processes, but does not say which one it waits for: what each one
+    // took is only known with its number.
+    ffi: .Some { value: Ffi { symbols: ["posix_spawnp"] } }
+    deps: [Dep { name: "brotli_encode", source: .Path { path: ".." } }]
+}

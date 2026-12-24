@@ -1,0 +1,27 @@
+#!/bin/sh
+# Google's brotli, the reference that tests compare with: its sources in
+# target/google-brotli and its command line tool in target/brotli-ref. Does nothing when
+# both are already there.
+set -eu
+# v1.2.1
+commit=db24a98aed38a16de78cc05ca15cdd8dc2a0d92d
+root=$(cd "$(dirname "$0")/.." && pwd)
+src="$root/target/google-brotli" bin="$root/target/brotli-ref"
+export XDG_CACHE_HOME="$root/target/blood/cache"
+mkdir -p "$src" "$XDG_CACHE_HOME"
+
+if [ ! -d "$src/.git" ] || [ "$(git -C "$src" rev-parse --quiet --verify HEAD)" != "$commit" ]; then
+  rm -f "$bin"
+  git -C "$src" init --quiet
+  # Blood walks target/ too, and refuses to load a package with a symbolic link in it.
+  git -C "$src" config core.symlinks false
+  git -C "$src" fetch --quiet --depth 1 https://github.com/google/brotli.git "$commit"
+  git -C "$src" checkout --quiet --force --detach "$commit"
+fi
+
+if [ ! -x "$bin" ]; then
+  cd "$src"
+  zig cc -O2 -Ic/include c/common/*.c c/dec/*.c c/enc/*.c c/tools/brotli.c -lm -o "$bin.tmp"
+  mv "$bin.tmp" "$bin"
+fi
+"$bin" --version

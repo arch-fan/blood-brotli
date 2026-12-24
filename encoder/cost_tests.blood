@@ -1,0 +1,15 @@
+namespace brotli_encode.cost
+
+test "logarithms" {
+    assert log2(0) == 0 && log2(1) == 0
+    assert log2(2) == 65536 && log2(4096) == 12 * 65536
+    assert log2(3) == 103872
+    assert log2(1 << 20) == 20 * 65536
+    // 5,000,000: 22.25350 bits.
+    assert log2(5000000) / 656 == 2223
+}
+
+test "entropy of a fair coin is a bit per flip" {
+    let counts: Vec<u32> = [500, 500]
+    assert entropy(counts) == 1000 * 65536
+}

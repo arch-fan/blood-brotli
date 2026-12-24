@@ -1,0 +1,83 @@
+/// What each level does.
+namespace brotli_encode.core
+
+/// How the literals, commands and distances of a meta-block get their codes.
+@derive(Copy, Eq)
+enum Division {
+    /// One code for each, without blocks.
+    Whole
+    /// Blocks found in one pass.
+    Quick
+    /// Blocks and contexts by trial.
+    Good
+    /// The same, tried twice as much.
+    Best
+}
+
+struct Level {
+    /// The most data in a meta-block.
+    block: u64
+    /// The largest distance.
+    reach: u64 = FARTHEST
+    division: Division = .Quick
+
+    // [[GIVEN]] take the best copy at each position, by a table of 2^bits hashes of `width` bytes
+    // with 2^ways_log positions each.
+    bits: u64 = 0
+    ways_log: u64 = 0
+    width: u64 = 4
+    /// How many of the 16 distances near the last ones are tried first.
+    recents: u64 = 0
+    /// How many times in a row a copy may be left for a better one at the next position.
+    delays: u64 = 0
+    /// Literals in a row after which it looks at fewer positions.
+    patience: u64 = 64
+    /// Whether to look for words of the static dictionary.
+    words: bool = false
+
+    // Levels 10 and 11 look for the cheapest commands, given what each symbol costs.
+    /// How many times. Each one knows the codes of the one before. 0 for the other levels.
+    rounds: u64 = 0
+    /// How many earlier positions are compared. Also for the caller's dictionary.
+    depth: u64 = 4
+    /// Copies this long are taken whole, without looking for others inside.
+    long_copy: u64 = 0
+    /// How many places to start each command from are tried, and how many bits more than the first
+    /// one they may cost.
+    starts: u64 = 0
+    margin: u32 = 0
+}
+
+const LEVELS: [Level; 12] = [
+    Level { block: 3 << 15, reach: (1 << 17) - 16 }
+    Level { block: 1 << 15, reach: (1 << 18) - 16 }
+    Level { block: 1 << 15 }
+    Level { block: 1 << 15 }
+    Level { block: 1 << 17 }
+    Level { block: 1 << 17 }
+    Level { block: 1 << 17 }
+    Level { block: 1 << 17 }
+    Level { block: 1 << 17 }
+    Level { block: 1 << 17 }
+    Level { block: 1 << 17, division: .Good, rounds: 1, depth: 16, long_copy: 150, starts: 2, margin: 2 }
+    Level { block: 1 << 20, division: .Best, rounds: 2, depth: 64, long_copy: 325, starts: 5, margin: 16 }
+]
+
+/// What levels up to 9 do with a dictionary from the caller.
+const GIVEN: [Level; 10] = [
+    Level { block: 1 << 17, division: .Whole, bits: 14, width: 5, recents: 1, patience: 32 }
+    Level { block: 1 << 17, division: .Whole, bits: 16, width: 5, recents: 1, patience: 64 }
+    Level { block: 1 << 17, division: .Whole, bits: 16, width: 5, recents: 1, delays: 1, words: true }
+    Level { block: 1 << 17, division: .Whole, bits: 16, ways_log: 1, width: 5, recents: 1, delays: 4, words: true }
+    Level { block: 1 << 18, bits: 16, ways_log: 2, width: 5, recents: 4, delays: 4, words: true }
+    Level { block: 1 << 18, bits: 15, ways_log: 4, recents: 4, delays: 4, words: true, depth: 8 }
+    Level { block: 1 << 18, bits: 15, ways_log: 5, recents: 4, delays: 4, words: true, depth: 8 }
+    Level { block: 1 << 19, division: .Good, bits: 15, ways_log: 6, recents: 10, delays: 4, words: true, depth: 16 }
+    Level { block: 1 << 19, division: .Good, bits: 15, ways_log: 7, recents: 10, delays: 4, words: true, depth: 16 }
+    Level { block: 1 << 19, division: .Good, bits: 15, ways_log: 8, recents: 16, delays: 4, patience: 512, words: true, depth: 32 }
+]
+
+/// What to do for `level` with the caller's dictionary, if there is one.
+fn level_for(level: u8, shared: Shared) -> Level {
+    if level < 10 && !shared.bytes.is_empty() { GIVEN[level.to_u64()].clone() } else { LEVELS[level.to_u64()].clone() }
+}

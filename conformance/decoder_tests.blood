@@ -1,0 +1,56 @@
+namespace conformance
+
+test "reading the strings of SynthTest.java" {
+    assert std.text.from_utf8(java_string("\"\"")?)? == ""
+    assert std.text.from_utf8(java_string("// a comment\n \"a\\n\\\"\" + times(3, \"bc\") + \"\\302\\240\"")?)? == "a\n\"bcbcbc\u{a0}"
+}
+
+test "reading the cases of SynthTest.java" {
+    let source = """
+          public void testOne() {
+            byte[] compressed = {
+              (byte) 0x1b, (byte) 0xfc,
+              (byte) 0x05
+            };
+            checkSynth(
+            /*
+             * main_header
+             */
+              compressed,
+              true,
+              times(2, "ab")
+            );
+          }
+
+          @Test
+          public void testTwo() {
+            assumeTrue(false);
+            byte[] compressed = {
+              (byte) 0x00
+            };
+            checkSynth(
+              compressed,
+              false,
+              ""
+            );
+          }
+        """
+    let tests = parse_synth_tests(source)?
+    assert tests.len() == 2
+    assert tests[0].0 == "One" && tests[1].0 == "Two"
+    let one = tests[0].1
+    assert one.stream == [0x1b, 0xfc, 0x05] && one.want == .Some([97, 98, 97, 98]) && !one.skipped
+    let two = tests[1].1
+    assert two.stream == [0] && two.want.is_none() && two.skipped
+}
+
+test "CRC-64 is the one of BundleHelper.java" {
+    // The check value of CRC-64/XZ.
+    assert crc64("123456789") == 0x995DC9BBDF1939FA
+}
+
+test "the window that a stream declares" {
+    // The first bytes that RFC 7932 gives for each window, from 10 to 24.
+    let bits: [u8; 15] = [0x21, 0x31, 0x41, 0x51, 0x61, 0x71, 0x00, 0x01, 0x03, 0x05, 0x07, 0x09, 0x0b, 0x0d, 0x0f]
+    for i in 0..15u64 { assert declared_window([bits[i]]) == 10 + i }
+}

@@ -1,0 +1,427 @@
+/// A brotli encoder (RFC 7932), a meta-block at a time.
+namespace brotli_encode.core
+
+/// The most data that is compressed in one piece, so that positions fit in 32 bits.
+const WHOLE: u64 = 1 << 30
+/// Stretches up to this long are small enough to try every context mode.
+const SMALL: u64 = 1 << 15
+
+/// With less data than this, level 1 takes as long as level 0, and writes much less.
+const TINY: u64 = 1 << 12
+
+/// What goes from one meta-block to the next.
+struct Core {
+    level: u64
+    how: Level
+    /// Whether [[Fast]] or [[Quick]] do it.
+    plain: bool
+    window_log: u64
+    /// Largest distance in the data.
+    reach: u64
+    /// How much data there was before what it is given now: it can't be copied any more.
+    lost: u64
+    /// Whether no other data will be able to copy from what it is given now.
+    ending: bool
+    /// Whether the size of the window is written.
+    begun: bool
+    w: brotli_encode.bits.Writer
+    /// The last four distances.
+    recent: [u32; 4]
+    // Each level uses one of these, and the others are empty.
+    fast: Fast
+    quick: Quick
+    greedy: Greedy
+    tree: brotli_encode.matches.Tree
+    shelf: Shelf
+}
+
+/// To compress about `size` bytes of data, in meta-blocks of about `most` or fewer. `shared` is what it
+/// will be given.
+fn Core.new(shared: Shared, asked: u8, window_log: u64, size: u64, most: u64) -> Core {
+    let level = if asked == 0 && size < TINY { 1u8 } else { asked }
+    let how = level_for(level, shared)
+    let slow = how.rounds > 0
+    // The quick ones know nothing of the caller's dictionary.
+    let plain = !slow && shared.bytes.is_empty()
+    let reach = std.num.min((1 << window_log) - 16, if plain { how.reach } else { FARTHEST })
+    let within = std.num.min(size, reach)
+    Core {
+        level: level.to_u64()
+        plain
+        window_log
+        reach
+        lost: 0
+        ending: false
+        begun: false
+        w: brotli_encode.bits.Writer.new()
+        recent: [4, 11, 15, 16]
+        fast: Fast.new(if plain && level == 0 { std.num.clamp(64 - size.leading_zeros(), 9, FAST_BITS) } else { 0 })
+        quick: Quick.new(if plain { level.to_u64() } else { 0 }, within, most)
+        greedy: Greedy.new(how.clone(), if slow || plain { 0 } else { within })
+        tree: brotli_encode.matches.Tree.new(if how.rounds > 1 { size } else { 0 }, reach, how.depth)
+        shelf: Shelf.new(if how.rounds == 1 { within } else { 0 })
+        how
+    }
+}
+
+/// How much data to put in each meta-block: less with small windows, which need little memory.
+fn block_of(level: u8, window_log: u64, shared: Shared) -> u64 { std.num.min(level_for(level, shared).block, std.num.max(2 << window_log, 1 << 17)) }
+
+/// The most data that a meta-block has: what is left at the end goes with the last one if it is short.
+fn most_of(level: u8, window_log: u64, shared: Shared) -> u64 { block_of(level, window_log, shared) / 2 * 3 }
+
+/// Compresses `data[from..to]`, after what came before it. `last` ends the stream.
+fn Core.put(mut c: Core, shared: Shared, data: [u8], from: u64, to: u64, last: bool, mut out: Vec<u8>) {
+    std.mem.swap(mut c.w.out, mut out)
+    c.begin()
+    if from < to {
+        if c.how.rounds > 0 { c.put_cheapest(shared, data, from, to, last) } else { c.put_quick(shared, data, from, to, last) }
+    } else if last {
+        c.w.put(3, 2)
+    }
+    if last { c.w.align() }
+    c.w.spill()
+    std.mem.swap(mut c.w.out, mut out)
+}
+
+/// Ends in a whole byte, with an empty block of metadata if there were bits left.
+fn Core.flush(mut c: Core, mut out: Vec<u8>) {
+    std.mem.swap(mut c.w.out, mut out)
+    c.begin()
+    if c.w.place.count > 0 {
+        c.w.put(6, 6)
+        c.w.align()
+    }
+    c.w.spill()
+    std.mem.swap(mut c.w.out, mut out)
+}
+
+/// How much data before a position may be copied there.
+fn Core.kept(c: Core) -> u64 { c.reach + 16 }
+
+/// Starts again with data that has only the last bytes of what it was given, `lost` bytes later.
+fn Core.renew(mut c: Core, shared: Shared, size: u64, lost: u64) {
+    let fresh = Core.new(shared, c.level.to_u8(), c.window_log, size, most_of(c.level.to_u8(), c.window_log, shared))
+    std.mem.swap(mut c.w, mut fresh.w)
+    fresh.recent = c.recent
+    fresh.begun = c.begun
+    fresh.lost = lost
+    c = move fresh
+}
+
+/// Follows the data when its first bytes go: up to `most`, and returns how many.
+fn Core.forget(mut c: Core, most: u64) -> u64 {
+    if c.how.rounds > 1 {
+        // The tree needs whole windows.
+        let gone = most >> c.window_log << c.window_log
+        if gone > 0 { c.tree.shift(gone) }
+        return gone
+    }
+    if c.how.rounds > 0 {
+        c.shelf.shift(most)
+    } else if !c.plain {
+        c.greedy.table.shift(most)
+    } else if c.level == 0 {
+        c.fast.shift(most)
+    } else {
+        c.quick.shift(most)
+    }
+    most
+}
+
+/// Writes the size of the window, if it isn't yet.
+fn Core.begin(mut c: Core) {
+    if c.begun { return }
+    c.begun = true
+    put_window(c.window_log, mut c.w)
+}
+
+/// Writes the size of the window, 2^log (section 9.1).
+fn put_window(log: u64, mut w: brotli_encode.bits.Writer) {
+    if log == 16 {
+        w.put(0, 1)
+    } else if log == 17 {
+        w.put(1, 7)
+    } else if log > 17 {
+        w.put(((log - 17) << 1) | 1, 4)
+    } else {
+        w.put(((log - 8) << 4) | 1, 7)
+    }
+}
+
+/// Writes `data[from..to]` with the commands that the level finds in one pass.
+fn Core.put_quick(mut c: Core, shared: Shared, data: [u8], from: u64, to: u64, last: bool) {
+    c.w.spill()
+    let (start, place) = (c.w.out.len(), c.w.place)
+    let stored = stored_size(c.w, to - from, last)
+    let recent = c.recent
+    let shorter = true
+    if !c.plain {
+        let commands = c.greedy.commands(shared, data, from, to, c.reach, mut recent)
+        // Farther than that, distances have a symbol that ops don't.
+        if c.how.division == .Whole && c.reach + shared.bytes.len() < 1 << 25 {
+            put_commands(data, from, to, last, commands, mut c.w)
+        } else {
+            let mode = best_mode(data, from, commands)
+            MetaBlock.build(data, from, move commands, mode, c.how.division).put(data, from, to - from, last, mut c.w)
+        }
+    } else if c.level == 0 {
+        shorter = c.fast.put(data, from, to, c.reach, last, mut recent, mut c.w)
+    } else {
+        shorter = c.quick.put(data, from, to, c.reach, c.lost, last, mut recent, mut c.w)
+    }
+    if shorter && c.w.len() < stored {
+        c.recent = recent
+        return
+    }
+    c.w.back(start, place)
+    put_stored(data[from..to], last, mut c.w)
+}
+
+/// Writes `data[from..to]` with the cheapest commands, or the data as it is if that is smaller.
+fn Core.put_cheapest(mut c: Core, shared: Shared, data: [u8], from: u64, to: u64, last: bool) {
+    c.w.spill()
+    let (start, place) = (c.w.out.len(), c.w.place)
+    let least = stored_size(c.w, to - from, last)
+    let path = Path.new(std.num.min(to - from, CHUNK + CHUNK / 4))
+    let commands: Vec<Command> = []
+    let mode: u64 = 0
+    // Later rounds need the copies again.
+    let once = c.how.rounds == 1
+    let copies = Copies.new(if once { std.num.min(to - from, CHUNK + CHUNK / 4) } else { to - from })
+    copies.collect(mut c.tree, mut c.shelf, shared, data, from, if once { chunk_end(from, to) } else { to }, last, c.how, c.reach, c.lost)
+    // Its memory is of use for what comes now.
+    if c.ending && !once { c.tree = brotli_encode.matches.Tree.new(0, c.reach, 0) }
+    let recent = c.recent
+    let at = from
+    let noise = true
+    while true {
+        let end = chunk_end(at, to)
+        // What the symbols cost comes from the commands that would be taken without knowing it.
+        let guessed = copies.guess(data, at, end, recent)
+        if literals_in(guessed) * 100 >= (end - at) * 99 && is_noise(data[at..end]) {
+            // Nothing would come out of looking for more.
+            follow(guessed, mut recent)
+            append_commands(mut commands, guessed)
+        } else {
+            if noise { mode = best_mode(data, at, guessed) }
+            noise = false
+            let costs = MetaBlock.build(data, at, move guessed, mode, Division.Quick).costs(data, at, end)
+            path.parse(data, shared, at, end, c.reach, c.how, if once { c.how.starts } else { 2 }, copies, costs, mut recent, mut commands)
+        }
+        at = end
+        if at == to { break }
+        if once { copies.collect(mut c.tree, mut c.shelf, shared, data, at, chunk_end(at, to), last, c.how, c.reach, c.lost) }
+    }
+    if noise {
+        put_stored(data[from..to], last, mut c.w)
+        return
+    }
+    for round in 2..c.how.rounds + 1 {
+        // Or from the codes of the round before.
+        let costs = MetaBlock.build(data, from, move commands, mode, if round == 2 { Division.Quick } else { c.how.division }).costs(data, from, to)
+        commands = []
+        recent = c.recent
+        path.parse(data, shared, from, to, c.reach, c.how, c.how.starts, copies, costs, mut recent, mut commands)
+    }
+    // What comes now needs memory too.
+    copies = Copies.new(0)
+    path = Path.new(0)
+    let best: Vec<MetaBlock> = []
+    let written = false
+    let tries: u64 = if to - from <= SMALL { 4 } else { 1 }
+    for k in 0..tries {
+        let own: Vec<Command> = []
+        if k + 1 < tries { own = commands.clone() } else { std.mem.swap(mut own, mut commands) }
+        let block = MetaBlock.build(data, from, move own, (mode + k) % 4, c.how.division)
+        if written { c.w.back(start, place) }
+        block.put(data, from, to - from, last, mut c.w)
+        written = c.w.len() < least
+        if written {
+            least = c.w.len()
+            best = [move block]
+        } else {
+            c.w.back(start, place)
+        }
+    }
+    if best.is_empty() {
+        put_stored(data[from..to], last, mut c.w)
+        return
+    }
+    c.recent = recent
+    if !written { best[0].put(data, from, to - from, last, mut c.w) }
+}
+
+/// How many literals the commands have.
+fn literals_in(commands: Vec<Command>) -> u64 {
+    let sum: u64 = 0
+    for c in commands { sum += c.insert.to_u64() }
+    sum
+}
+
+/// Updates the last distances with those of `commands`.
+fn follow(commands: Vec<Command>, mut recent: [u32; 4]) {
+    for c in commands {
+        if c.copy == 0 || c.distance == 0 || c.word > 0 { continue }
+        let distance = if c.distance < 16 {
+            (recent[RECENT[c.distance.to_u64()].to_u64()].to_i64() + RECENT_ADDS[c.distance.to_u64()].to_i64()).to_u32()
+        } else {
+            c.distance - 15
+        }
+        recent = [distance, recent[0], recent[1], recent[2]]
+    }
+}
+
+/// Compresses `data`, all there is.
+fn encode(shared: Shared, data: [u8], level: u8, window_log: u64, mut out: Vec<u8>) {
+    if data.len() > WHOLE {
+        let s = Stream.new(level, window_log, data.len())
+        s.push(shared, data, mut out)
+        s.finish(shared, mut out)
+        return
+    }
+    if data.is_empty() {
+        // A last meta-block without anything, after the size of the window.
+        let w = brotli_encode.bits.Writer.with_room(16)
+        put_window(std.num.min(window_log, 16), mut w)
+        w.put(3, 2)
+        w.align()
+        w.spill()
+        out.push_bytes(w.out)
+        return
+    }
+    let c = Core.new(shared, level, fitting(window_log, data.len()), data.len(), std.num.min(data.len(), most_of(level, window_log, shared)))
+    put_all(mut c, shared, data, block_of(level, window_log, shared), true, mut out)
+}
+
+/// Compresses `data`, in meta-blocks of about `block` bytes. `last` ends the stream.
+fn put_all(mut c: Core, shared: Shared, data: [u8], block: u64, last: bool, mut out: Vec<u8>) {
+    let from: u64 = 0
+    while from < data.len() {
+        // What is left at the end goes with the last block if it is short.
+        let to = if data.len() - from <= block + block / 2 { data.len() } else { from + block }
+        c.ending = to == data.len()
+        c.put(shared, data, from, to, last && c.ending, mut out)
+        from = to
+    }
+}
+
+/// The smallest window up to `most` that holds `size` bytes, among those that take the fewest
+/// bits to write.
+fn fitting(most: u64, size: u64) -> u64 {
+    let log: u64 = std.num.min(most, 16)
+    while log < most && (1 << log) - 16 < size { log += 1 }
+    log
+}
+
+/// With this much data or more, it is worth not to copy it.
+const DIRECT: u64 = 1 << 16
+
+/// Data that comes in pieces.
+struct Stream {
+    level: u8
+    window_log: u64
+    /// About how much data there will be, or 0 if nobody knows.
+    size: u64
+    /// None until there is something to write, to take only the memory that it needs.
+    core: Vec<Core>
+    /// How much data was compressed right where it was, without a copy that later data can use.
+    lost: u64
+    /// Whether that was the last data, and the core knows nothing of what is in `data`.
+    stale: bool
+    /// The data that can still be copied, and from `from` on, the data to compress.
+    data: Vec<u8>
+    from: u64
+}
+
+fn Stream.new(level: u8, window_log: u64, size: u64) -> Stream { Stream { level, window_log, size, core: [], lost: 0, stale: false, data: [], from: 0 } }
+
+/// Makes the core, if there isn't one, and room for the data to come.
+fn Stream.start(mut s: Stream, shared: Shared) {
+    if !s.core.is_empty() && !s.stale { return }
+    let size = if s.size == 0 || s.stale { 1 << s.window_log } else { std.num.max(s.size, s.data.len()) }
+    if s.stale {
+        s.stale = false
+        s.core[0].renew(shared, size, s.lost)
+        return
+    }
+    let most = most_of(s.level, s.window_log, shared)
+    if s.size > 0 { most = std.num.min(most, size) }
+    s.core.push(Core.new(shared, s.level, s.window_log, size, most))
+    s.reserve(shared, size)
+}
+
+/// Makes room for `size` bytes of data, or for the most there will be: growing little by little
+/// would copy all the data each time.
+fn Stream.reserve(mut s: Stream, shared: Shared, size: u64) {
+    let kept = std.num.min(1 << s.window_log, level_for(s.level, shared).reach + 16)
+    let most = std.num.min(size, kept + kept / 2 + 2 * block_of(s.level, s.window_log, shared))
+    if most > s.data.len() { s.data.reserve_u8(most - s.data.len()) }
+}
+
+fn Stream.push(mut s: Stream, shared: Shared, chunk: [u8], mut out: Vec<u8>) {
+    let block = block_of(s.level, s.window_log, shared)
+    if s.core.is_empty() && s.data.is_empty() && s.size > 0 {
+        if chunk.len() == s.size && chunk.len() >= DIRECT && chunk.len() <= WHOLE && shared.bytes.is_empty() {
+            // This is all, as far as anyone knows, so there is no need to keep it.
+            s.start(shared)
+            put_all(mut s.core[0], shared, chunk, block, false, mut out)
+            // Only the last bytes, for the contexts of the next ones.
+            s.lost = chunk.len() - 2
+            s.data.push_bytes(chunk[s.lost..])
+            s.from = 2
+            s.stale = true
+            return
+        }
+        s.reserve(shared, s.size)
+    }
+    let left = chunk
+    while true {
+        // As in [[encode]], what is left at the end may go with the last block.
+        let room = block + block / 2 - (s.data.len() - s.from)
+        if left.len() <= room {
+            s.data.push_bytes(left)
+            return
+        }
+        s.data.push_bytes(left[0..room])
+        left = left[room..]
+        s.start(shared)
+        s.core[0].put(shared, s.data, s.from, s.from + block, false, mut out)
+        s.from += block
+        s.slide()
+    }
+}
+
+/// Forgets data that is too far to be copied, once it is some.
+fn Stream.slide(mut s: Stream) {
+    let kept = s.core[0].kept()
+    if s.from < kept + kept / 2 { return }
+    let gone = s.core[0].forget(s.from - kept)
+    if gone == 0 { return }
+    let rest = s.data.len() - gone
+    s.data.copy_within(0, gone, rest)
+    s.data.truncate(rest)
+    s.from -= gone
+}
+
+fn Stream.flush(mut s: Stream, shared: Shared, mut out: Vec<u8>) {
+    if s.core.is_empty() || s.from < s.data.len() { s.start(shared) }
+    if s.from < s.data.len() {
+        s.core[0].put(shared, s.data, s.from, s.data.len(), false, mut out)
+        s.from = s.data.len()
+        s.slide()
+    }
+    s.core[0].flush(mut out)
+}
+
+fn Stream.finish(mut s: Stream, shared: Shared, mut out: Vec<u8>) {
+    if s.core.is_empty() {
+        encode(shared, s.data, s.level, s.window_log, mut out)
+    } else {
+        if s.from < s.data.len() { s.start(shared) }
+        s.core[0].put(shared, s.data, s.from, s.data.len(), true, mut out)
+    }
+    s.core = []
+    s.data = []
+    s.from = 0
+}

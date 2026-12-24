@@ -1,0 +1,247 @@
+/// Finds words of the static dictionary, and what the transforms make of them.
+namespace brotli_encode.core
+
+/// What goes before a word: the prefixes in TRANSFORMS.
+const PREFIXES: [str; 9] = ["", " ", "s ", ", ", "e ", ".", " the ", ".com/", "\u{a0}"]
+
+/// Longest text a word and its transform make.
+const LONGEST_WORD: u64 = 37
+/// The longest suffix in TRANSFORMS.
+const LONGEST_ENDING: u64 = 8
+const WORD_HASH_BITS: u64 = 14
+const WORD_COUNT: u64 = 13504
+const NO_WORD: u32 = 0xffff_ffff
+
+/// Where the words of each length start in WORDS.
+const WORD_OFFSETS: [u32; 25] = word_offsets()
+/// Where each hash starts in WORD_LIST.
+const WORD_STARTS: [u16; 16385] = word_starts()
+/// The words by the hash of their first four bytes, without regard to capitals: length << 11 |
+/// index, and << 16 more bits of the hash.
+const WORD_LIST: [u32; 13504] = word_list()
+/// The transforms that leave out the last bytes, by how many.
+const CUTS: [u8; 10] = cuts()
+/// The one that leaves out the last byte and adds "ing ".
+const ING: u32 = 49
+
+fn word_offsets() -> [u32; 25] {
+    let out = [0u32; 25]
+    let offset: u32 = 0
+    for len in 0..25u64 {
+        out[len] = offset
+        if WORD_BITS[len] > 0 { offset += len.to_u32() << WORD_BITS[len] }
+    }
+    out
+}
+
+@inline
+@overflow(wrap)
+fn word_hash(first: u32) -> u64 {
+    (((first | 0x2020_2020u32) * 0x9e37_79b1u32) >> (32 - WORD_HASH_BITS.to_u32())).to_u64()
+}
+
+/// More bits of the hash, to know most of the other words without looking at them.
+@inline
+@overflow(wrap)
+fn word_tag(first: u32) -> u32 { (((first | 0x2020_2020u32) * 0x9e37_79b1u32) << WORD_HASH_BITS.to_u32()) >> 16 }
+
+fn word_starts() -> [u16; 16385] {
+    let out = [0u16; 16385]
+    for len in 4..25u64 {
+        for i in 0..1u64 << WORD_BITS[len] {
+            out[word_hash(std.bytes.load_u32_le(WORDS, WORD_OFFSETS[len].to_u64() + i * len)) + 1] += 1
+        }
+    }
+    for slot in 1..16385u64 { out[slot] += out[slot - 1] }
+    out
+}
+
+/// A bit for each value of 16 bits of the hash that some word has.
+const WORD_SOME: [u64; 1024] = word_some()
+
+@overflow(wrap)
+fn word_some() -> [u64; 1024] {
+    let out = [0u64; 1024]
+    for len in 4..25u64 {
+        for i in 0..1u64 << WORD_BITS[len] {
+            let first = std.bytes.load_u32_le(WORDS, WORD_OFFSETS[len].to_u64() + i * len)
+            let bits = ((first | 0x2020_2020u32) * 0x9e37_79b1u32) >> 16
+            out[(bits >> 6).to_u64()] |= 1 << (bits & 63).to_u64()
+        }
+    }
+    out
+}
+
+fn word_list() -> [u32; 13504] {
+    let out = [0u32; 13504]
+    let next = WORD_STARTS
+    for len in 4..25u64 {
+        for i in 0..1u64 << WORD_BITS[len] {
+            let first = std.bytes.load_u32_le(WORDS, WORD_OFFSETS[len].to_u64() + i * len)
+            let slot = word_hash(first)
+            out[next[slot].to_u64()] = (word_tag(first) << 16) | ((len << 11) | i).to_u32()
+            next[slot] += 1
+        }
+    }
+    out
+}
+
+fn cuts() -> [u8; 10] {
+    let out = [0u8; 10]
+    for t in 0..TRANSFORMS.len() {
+        let change = TRANSFORMS[t].1.to_u64()
+        if change >= 12 && TRANSFORMS[t].2 == "" { out[change - 11] = t.to_u8() }
+    }
+    out
+}
+
+/// Where the transforms of each prefix (nine) and change (none, first capital, all capitals)
+/// start in GROUP_LIST.
+const GROUP_STARTS: [u8; 28] = group_starts()
+const GROUP_LIST: [u8; 121] = group_list()
+
+/// The group of a transform, or 27 for those that leave bytes out.
+fn group_of(t: u64) -> u64 {
+    let (before, change, _) = TRANSFORMS[t]
+    if change >= 3 { return 27 }
+    for p in 0..9u64 { if PREFIXES[p] == before { return p * 3 + change.to_u64() } }
+    27
+}
+
+fn group_starts() -> [u8; 28] {
+    let out = [0u8; 28]
+    for t in 0..TRANSFORMS.len() {
+        let g = group_of(t)
+        if g < 27 { out[g + 1] += 1 }
+    }
+    for g in 1..28u64 { out[g] += out[g - 1] }
+    out
+}
+
+fn group_list() -> [u8; 121] {
+    let out = [0u8; 121]
+    let next = GROUP_STARTS
+    for t in 0..TRANSFORMS.len() {
+        let g = group_of(t)
+        if g == 27 { continue }
+        out[next[g].to_u64()] = t.to_u8()
+        next[g] += 1
+    }
+    out
+}
+
+/// The best word for each length of text: transform and index << 5 | the word's length.
+struct Words {
+    best: [u32; 38]
+    /// The longest length that it has a word for, or 0.
+    longest: u64
+    /// Only longer ones than this are of use.
+    least: u64
+}
+
+fn Words.new() -> Words { Words { best: [NO_WORD; 38], longest: 0, least: 0 } }
+
+@inline
+@overflow(wrap)
+fn Words.offer(mut w: Words, len: u64, transform: u32, word: u64, index: u32) {
+    if len <= w.least { return }
+    let packed = ((((transform << WORD_BITS[word]) + index)) << 5) | word.to_u32()
+    if packed < w.best[len] { w.best[len] = packed }
+    w.longest = std.num.max(w.longest, len)
+}
+
+/// Tries every ending after a word that `text` has whole at `at`.
+@overflow(wrap)
+fn Words.endings(mut w: Words, text: [u8], at: u64, group: u64, word: u64, index: u32) {
+    let rest = text[at + word..]
+    for t in GROUP_LIST[GROUP_STARTS[group].to_u64()..GROUP_STARTS[group + 1].to_u64()] {
+        let suffix: [u8] = TRANSFORMS[t.to_u64()].2
+        let after = suffix.len()
+        if after <= rest.len() && (after == 0 || (rest[0] == suffix[0] && rest[0..after] == suffix)) {
+            w.offer(at + word + after, t.to_u32(), word, index)
+        }
+    }
+}
+
+/// Finds what the dictionary has for the start of `text` that is longer than `least`: fills
+/// `best`, and returns the longest length it has something for, or 0.
+@inline(always)
+@overflow(wrap)
+fn Words.find(mut w: Words, text: [u8], least: u64) -> u64 {
+    if text.len() < 8 { return w.find_all(text, least) }
+    let first = std.bytes.load_u64_le(text, 0)
+    let slot = word_hash(first.to_u32())
+    let start = first & 255
+    if WORD_STARTS[slot] == WORD_STARTS[slot + 1] && (WORD_PREFIXED[start >> 6] >> (start & 63)) & 1 == 0 { return 0 }
+    w.find_all(text, least)
+}
+
+/// The first bytes of the prefixes, a bit for each one.
+const WORD_PREFIXED: [u64; 4] = word_prefixed()
+
+fn word_prefixed() -> [u64; 4] {
+    let out = [0u64; 4]
+    for p in 1..PREFIXES.len() {
+        let prefix: [u8] = PREFIXES[p]
+        out[prefix[0].to_u64() >> 6] |= 1 << (prefix[0].to_u64() & 63)
+    }
+    out
+}
+
+@inline(never)
+@overflow(wrap)
+fn Words.find_all(mut w: Words, text: [u8], least: u64) -> u64 {
+    if text.len() < 4 { return 0 }
+    w.longest = 0
+    w.least = least
+    let first = text[0]
+    w.find_after(text, 0, 0)
+    if (WORD_PREFIXED[(first >> 6).to_u64()] >> (first & 63).to_u64()) & 1 != 0 {
+        for p in 1..PREFIXES.len() {
+            let prefix: [u8] = PREFIXES[p]
+            if prefix[0] != first || text.len() < prefix.len() + 4 || text[0..prefix.len()] != prefix { continue }
+            w.find_after(text, p, prefix.len())
+        }
+    }
+    w.longest
+}
+
+@overflow(wrap)
+fn Words.find_after(mut w: Words, text: [u8], p: u64, at: u64) {
+    let first = std.bytes.load_u32_le(text, at)
+    let slot = word_hash(first)
+    let tag = word_tag(first)
+    let room = text.len() - at
+    for i in WORD_STARTS[slot].to_u64()..WORD_STARTS[slot + 1].to_u64() {
+        let packed = WORD_LIST[i]
+        if packed >> 16 != tag { continue }
+        let len = (packed >> 11).to_u64() & 31
+        let index = packed & 2047
+        let word = WORDS[WORD_OFFSETS[len].to_u64() + index.to_u64() * len..][0..len]
+        if (std.bytes.load_u32_le(word, 0) ^ first) & 0xdfdf_dfdfu32 != 0 { continue }
+        let most = std.num.min(len, room)
+        let same = brotli_encode.matches.common_with(word, 0, text, at, most)
+        if same == len && at + len + LONGEST_ENDING > w.least { w.endings(text, at, p * 3, len, index) }
+        if same >= 4 {
+            if p > 0 { continue }
+            // Without 1 to 9 of the last bytes.
+            let shorter = std.num.min(same, len - 1)
+            while shorter > w.least && shorter >= 4 && len - shorter < 10 {
+                w.offer(shorter, CUTS[len - shorter].to_u32(), len, index)
+                shorter -= 1
+            }
+            if same + 1 >= len && room >= len + 3 && text[len - 1..len + 3] == b"ing " { w.offer(len + 3, ING, len, index) }
+            continue
+        }
+        if room < len || word[0] < 'a' || word[0] > 'z' || text[at] != word[0] - 32 { continue }
+        same = 1
+        while same < len && word[same] == text[at + same] { same += 1 }
+        if same == len {
+            w.endings(text, at, p * 3 + 1, len, index)
+            continue
+        }
+        same = 1
+        while same < len && word[same] < 0x80 && std.text.ascii_upper(word[same]) == text[at + same] { same += 1 }
+        if same == len { w.endings(text, at, p * 3 + 2, len, index) }
+    }
+}

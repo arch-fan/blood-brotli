@@ -1,0 +1,121 @@
+/// For level 10: finds the copies possible at every position, the last ones of each length.
+namespace brotli_encode.core
+
+/// The last 64 positions of each hash of five bytes, in rows as those of [[look]], and the last one
+/// for each two, three and four bytes.
+struct Shelf {
+    /// log2 of how many rows there are.
+    bits: u64
+    tags: Vec<u8>
+    positions: Vec<u32>
+    near: Vec<u32>
+}
+
+const SHELF_BITS: u64 = 14
+const SHELF_WIDTH: u64 = 5
+const SHELF_WAYS: u64 = 64
+
+/// For `size` bytes of data. None for no bytes.
+fn Shelf.new(size: u64) -> Shelf {
+    if size == 0 { return Shelf { bits: 0, tags: [], positions: [], near: [] } }
+    let bits = std.num.clamp(64 - (size / SHELF_WAYS).leading_zeros(), 4, SHELF_BITS)
+    Shelf {
+        bits
+        tags: Vec.filled(SHELF_WAYS << bits, 0u8)
+        positions: Vec.filled(SHELF_WAYS << bits, 0u32)
+        near: Vec.filled(3 << SHELF_BITS, 0u32)
+    }
+}
+
+fn Shelf.shift(mut s: Shelf, by: u64) {
+    let gone = by.to_u32()
+    for p in mut s.positions { p = if p > gone { p - gone } else { 0 } }
+    for p in mut s.near { p = if p > gone { p - gone } else { 0 } }
+}
+
+@inline(always)
+@overflow(wrap)
+fn near_slot(word: u64, bytes: u64) -> u64 { ((bytes - 2) << SHELF_BITS) + (((word << (64 - 8 * bytes)) * 0x9e37_79b1_85eb_ca87) >> (64 - SHELF_BITS)) }
+
+/// Appends the copies for the bytes at `at` that don't go past `end`, as length << 32 |
+/// distance: each one is longer and farther than the one before. Then `at` can be found too.
+@inline(never)
+@overflow(wrap)
+fn Shelf.find(mut s: Shelf, data: [u8], at: u64, end: u64, reach: u64, mut out: Vec<u64>) {
+    if at + 16 > end { return }
+    let tags = s.tags.view_of_mut()
+    let positions = s.positions.view_of_mut()
+    let near = s.near.view_of_mut()
+    let bits = s.bits
+    if tags.len() < SHELF_WAYS << bits || positions.len() < SHELF_WAYS << bits || near.len() < 3 << SHELF_BITS { return }
+    let word = std.bytes.load_u64_le(data, at)
+    let here = std.simd.u8x16.load(data, at)
+    let limit = end - at
+    let best: u64 = 1
+    // At most one for each of the three, and one for each way.
+    let found = [0u64; 128]
+    let n: u64 = 0
+    for bytes in 2..5u64 {
+        let slot = near_slot(word, bytes)
+        let back = near[slot].to_u64()
+        near[slot] = at.to_u32()
+        let distance = at - back
+        if distance - 1 >= reach { continue }
+        let len = copy_length(data, back, at, here)
+        found[n & 127] = (len << 32) | distance
+        if len > best {
+            n += 1
+            best = len
+        }
+    }
+    let hash = mixed(word, SHELF_WIDTH)
+    let row = (hash >> (64 - bits)) * SHELF_WAYS
+    let tag = (hash >> (56 - bits)) & 255
+    let place = tags[row].to_u64()
+    let mask = same_tags(tags, row, tag, SHELF_WAYS) & (0 - 2)
+    let next = (place - 1) & (SHELF_WAYS - 1)
+    if next == 0 { next = SHELF_WAYS - 1 }
+    // From the last one put on.
+    mask = mask.rotate_right(place)
+    while mask != 0 {
+        let k = (mask.trailing_zeros() + place) & (SHELF_WAYS - 1)
+        mask &= mask - 1
+        let back = positions[row + k].to_u64()
+        let distance = at - back
+        if distance - 1 >= reach { break }
+        let len = copy_length(data, back, at, here)
+        found[n & 127] = (len << 32) | distance
+        if len > best {
+            n += 1
+            best = len
+        }
+    }
+    tags[row] = next.to_u8()
+    tags[row + next] = tag.to_u8()
+    positions[row + next] = at.to_u32()
+    for i in 0..n {
+        let len = found[i & 127] >> 32
+        if len >= limit {
+            out.push((limit << 32) | (found[i & 127] & 0xffff_ffff))
+            return
+        }
+        out.push(found[i & 127])
+    }
+}
+
+/// Makes `at` a position that can be found.
+@inline(always)
+@overflow(wrap)
+fn Shelf.skip(mut s: Shelf, data: [u8], at: u64) {
+    if at + 8 > data.len() { return }
+    let word = std.bytes.load_u64_le(data, at)
+    for bytes in 2..5u64 { s.near[near_slot(word, bytes)] = at.to_u32() }
+    let hash = mixed(word, SHELF_WIDTH)
+    let row = (hash >> (64 - s.bits)) * SHELF_WAYS
+    // Goes down, and skips the 0 where the place is.
+    let place = (s.tags[row].to_u64() - 1) & (SHELF_WAYS - 1)
+    if place == 0 { place = SHELF_WAYS - 1 }
+    s.tags[row] = place.to_u8()
+    s.tags[row + place] = ((hash >> (56 - s.bits)) & 255).to_u8()
+    s.positions[row + place] = at.to_u32()
+}

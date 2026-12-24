@@ -1,0 +1,201 @@
+/// The cases of the suite: what each one is called, what it does and what it costs.
+///
+/// The list is the same in every process, so a case is known by its position in it.
+namespace conformance
+
+/// Google's repository, which `mise run google` downloads.
+pub const GOOGLE: str = "target/google-brotli"
+
+/// Why a case failed, or why the suite cannot run.
+pub struct Failed { pub why: str }
+
+pub struct Case {
+    pub group: str
+    pub name: str
+    /// About how many microseconds it takes, to share the cases out between processes.
+    pub cost: u64
+    pub job: Job
+}
+
+pub enum Job {
+    /// Compress, and decompress with both decoders.
+    Encode(Encode)
+    /// Tests of cbrotli_test.go that do more than that.
+    Go(GoTest)
+    /// Random data, options, dictionary and calls, all from one seed.
+    Random { seed: u64, size: SampleSize }
+    /// The memory of an encoder must not grow with the stream.
+    Memory { opts: brotli_encode.EncodeOptions, dict: bool, warm_up: u64, more: u64 }
+    /// A stream and what it holds, both files in tests/testdata.
+    Testdata { stream: str, want: str }
+    Synth(Synth)
+    /// An entry of a zip of streams. Its name starts with the CRC-64 of its contents, except in the
+    /// fuzzing corpus, where any answer will do.
+    Bundle { zip: str, index: u64, fuzz: bool }
+}
+
+pub struct Encode {
+    pub input: Input
+    pub opts: brotli_encode.EncodeOptions
+    pub calls: Calls = .Whole
+    pub size: Size = .Any
+    pub dict: Option<Input> = .None
+}
+
+/// Where the bytes of a case come from.
+pub enum Input {
+    /// A file in Google's repository.
+    File(str)
+    /// An entry of test_corpus.zip.
+    Corpus(str)
+    Repeat { text: str, times: u64 }
+    Noise(u64)
+    /// `makeInput` of CornerCasesTest.java.
+    BitCounts(u64)
+    /// Text, noise, repetitions and copies from around the edge of the window, all mixed.
+    Mixed { len: u64, window_log: u64 }
+    /// Literals and copies of every length around those where the codes change.
+    Lengths
+    /// The same text twice, `distance` bytes apart.
+    Twice { distance: u64 }
+    /// Noise, as much as Google.s tool takes as a dictionary.
+    LargestDict
+    /// Zeros that fill the largest window, and then the start of `LargestDict`: no copy can be from
+    /// farther.
+    FarCopy
+    /// The input of `TestEncodeDecodeWithDictionary`.
+    Quadratic(u64)
+}
+
+/// How the input reaches the encoder.
+pub enum Calls {
+    /// With one call to `compress_with_options`, without an `Encoder`.
+    Whole
+    /// With pushes of `size` bytes, and a flush after each one if `flush`.
+    Push { size: u64, flush: bool }
+    /// With these pushes, and one more for what they leave.
+    Cuts(Vec<Cut>)
+}
+
+@derive(Copy)
+pub struct Cut { pub size: u64, pub flush: bool }
+
+/// A push of the whole input.
+pub fn Calls.one_push() -> Calls { .Push { size: std.u64.MAX, flush: false } }
+
+/// What the compressed size must be.
+@derive(Copy)
+pub enum Size {
+    Any
+    Exactly(u64)
+    AtMost(u64)
+    /// About the same as with one call for the whole input.
+    LikeWhole
+}
+
+@derive(Copy, Eq)
+pub enum GoTest { NoWrite, EmptyWrite, Streams, Flush, DecoderStreaming, DecodeFuzz, DecodeTrailingData }
+
+/// About how many microseconds it takes to compress `len` bytes and check them.
+pub fn encode_cost(level: u8, len: u64) -> u64 {
+    let ns_per_byte: u64 = if level < 5 { 40 } else if level < 10 { 150 } else { 3000 }
+    5000 + len * ns_per_byte / 1000
+}
+
+/// Every case, in the order of the report.
+pub fn all_cases() -> Vec<Case> needs { std.sys.Fs } fails { Failed } {
+    let out: Vec<Case> = []
+    add_cmake(mut out)?
+    add_python(mut out)?
+    add_go(mut out)
+    add_java(mut out)?
+    add_random(mut out)
+    add_edges(mut out)
+    add_long_streams(mut out)
+    add_memory(mut out)
+    add_decoder(mut out)?
+    out
+}
+
+priv fn size_name(size: SampleSize) -> str { match size { .Tiny => "tiny", .Small => "small", .Medium => "medium", .Large => "large" } }
+
+priv fn add_random(mut out: Vec<Case>) {
+    // Most are small, because small ones find the same bugs and many more of them fit.
+    for (size, count, cost) in [(SampleSize.Small, 3000u64, 15000u64), (SampleSize.Medium, 600, 100000), (SampleSize.Large, 60, 900000)] {
+        for seed in 0..count {
+            out.push(Case { group: "random", name: "${size_name(size)} $seed", cost, job: .Random { seed, size } })
+        }
+    }
+}
+
+/// Streams much longer than the window and any block, for the buffer to slide many times.
+priv fn add_long_streams(mut out: Vec<Case>) {
+    for level in 0..12u8 {
+        let windows: Vec<u64> = if level < 10 { [10, 12, 16, 18, 20] } else { [10, 12, 16, 18] }
+        for window_log in windows {
+            // At least three windows, and many blocks except where they are slow.
+            let blocks: u64 = if level < 10 { 48 } else { 12 }
+            let len = std.num.max((blocks << 16) + 12345, (3 << window_log) + 12345)
+            let name = "level $level window $window_log"
+            let opts = brotli_encode.EncodeOptions { level, window_log }
+            out.push(encode_case("long-streams", "$name at once", len, Encode { input: .Mixed { len, window_log }, opts, calls: Calls.one_push() }))
+            out.push(encode_case("long-streams", "$name in pieces", 2 * len, Encode {
+                input: .Mixed { len, window_log }, opts, calls: .Push { size: 40009, flush: false }, size: .LikeWhole,
+            }))
+        }
+    }
+}
+
+/// Every level with a small window, and some with a dictionary or the largest window. The warm-up
+/// is longer than two windows and a block, which is what the encoder may hold on to.
+priv fn add_memory(mut out: Vec<Case>) {
+    for level in 0..12u8 {
+        let more: u64 = if level < 10 { 24 << 20 } else { 8 << 20 }
+        out.push(memory_case(.{ level, window_log: 16 }, false, 4 << 20, more))
+    }
+    for level in [1u8, 5, 9] { out.push(memory_case(.{ level, window_log: 18 }, true, 4 << 20, 16 << 20)) }
+    for level in [1u8, 5] { out.push(memory_case(.{ level, window_log: 24 }, false, 34 << 20, 17 << 20)) }
+}
+
+priv fn memory_case(opts: brotli_encode.EncodeOptions, dict: bool, warm_up: u64, more: u64) -> Case {
+    Case {
+        group: "memory"
+        name: "level ${opts.level} window ${opts.window_log}${if dict { " with a dictionary" } else { "" }}"
+        cost: encode_cost(opts.level, warm_up + more)
+        job: .Memory { opts, dict, warm_up, more }
+    }
+}
+
+/// Data made to be at the limits of the format.
+priv fn add_edges(mut out: Vec<Case>) {
+    for level in 0..12u8 {
+        out.push(encode_case("edges", "every length level $level", 1 << 18, Encode { input: .Lengths, opts: .{ level } }))
+        // The slowest levels skip the largest data.
+        let windows: Vec<u64> = if level < 10 { [10, 13, 16, 17, 18, 21] } else { [10, 13, 16, 17, 18] }
+        let lens: Vec<u64> = if level < 10 { [16, 17, 18, 19, 20] } else { [16, 20] }
+        for window_log in windows {
+            let reach = (1 << window_log) - 16
+            for distance in [reach - 1, reach, reach + 1, reach + 16] {
+                out.push(encode_case("edges", "distance $distance window $window_log level $level", distance + 1000, Encode {
+                    input: .Twice { distance }, opts: .{ level, window_log }, calls: Calls.one_push(),
+                }))
+            }
+        }
+        // Around the sizes of blocks and of the fields for the length of a meta-block.
+        for log in lens {
+            for len in [(1 << log) - 1, 1 << log, (1 << log) + 1] {
+                out.push(encode_case("edges", "noise $len level $level", len, Encode { input: .Noise(len), opts: .{ level } }))
+                out.push(encode_case("edges", "text $len level $level", len, Encode { input: .Mixed { len, window_log: 22 }, opts: .{ level }, calls: Calls.one_push() }))
+            }
+        }
+    }
+    for level in [1u8, 5, 9, 11] {
+        let far = encode_case("edges", "the farthest copy level $level", 0, Encode {
+            input: .FarCopy, opts: .{ level, window_log: 24 }, dict: .Some(.LargestDict), size: .AtMost(20000),
+        })
+        // Zeros are fast at any level. With this, the four run in the same process, one by one:
+        // they take the most memory.
+        far.cost = 2_000_000
+        out.push(move far)
+    }
+}

@@ -1,0 +1,133 @@
+/// Google's tests of the decoder, which here are for the `brotli` package that comes with Blood:
+/// the other tests trust it.
+namespace conformance
+
+/// Streams that the `brotli` package gets wrong. They count as failures if it gets them right, for
+/// us to know and take them away from here.
+const KNOWN_FAILURES: [str; 0] = []
+
+priv fn is_known_failure(c: Case) -> bool {
+    for name in KNOWN_FAILURES { if name == c.name { return true } }
+    false
+}
+
+/// A case of SynthTest.java.
+pub struct Synth {
+    pub stream: Vec<u8>
+    /// None if a decoder must refuse the stream.
+    pub want: Option<Vec<u8>>
+    /// Google's own test does nothing.
+    pub skipped: bool
+}
+
+priv fn add_decoder(mut out: Vec<Case>) needs { std.sys.Fs } fails { Failed } {
+    let names = [e.name.clone() for e in list_files("tests/testdata")?]
+    names.sort()
+    for name in names {
+        let at = name.find(".compressed") ?? 0
+        if at == 0 { continue }
+        out.push(Case { group: "decoder-testdata", name: name.clone(), cost: 10000, job: .Testdata { stream: name.clone(), want: name[..at].clone() } })
+    }
+    let source = to_text(read_file("java/org/brotli/dec/SynthTest.java")?)?
+    for (name, synth) in parse_synth_tests(source)? {
+        out.push(Case { group: "decoder-synth", name: name.clone(), cost: 10000, job: .Synth(synth.clone()) })
+    }
+    // java/org/brotli/integration/BUILD.bazel: bundle_checker_data_test and bundle_checker_fuzz_test.
+    for (zip, fuzz) in [("test_data", false), ("fuzz_data", true)] {
+        let archive = open_zip(zip)?
+        for i in 0..archive.entries().len() {
+            let entry = archive.entries()[i]
+            out.push(Case { group: "decoder-bundle", name: "$zip/${entry.path}", cost: 20000, job: .Bundle { zip: zip.clone(), index: i, fuzz } })
+        }
+    }
+}
+
+/// The tests of SynthTest.java with their names: what `checkSynth` gets in each one.
+priv fn parse_synth_tests(source: str) -> Vec<(str, Synth)> fails { Failed } {
+    let out: Vec<(str, Synth)> = []
+    let parts = source.split("  public void test")
+    for i in 1..parts.len() {
+        let part = parts[i]
+        let name = between(part, "", "()")?
+        let stream: Vec<u8> = []
+        for byte in between(part, "byte[] compressed = {", "};")?.split("(byte) 0x") {
+            // What comes before the first byte is empty.
+            if byte.trim() != "" { stream.push_hex_decoded(byte[..2]) catch { _ => fail Failed { why: "a byte of $name: $byte" } } }
+        }
+        let arguments = between(part, "      compressed,\n", "\n    );")?
+        let success = arguments.trim().starts_with("true")
+        let text = java_string(arguments[arguments.find(",") ?? 0..])?
+        out.push((name, Synth {
+            stream
+            want: if success { .Some(text) } else { .None }
+            skipped: part.contains("assumeTrue(false)")
+        }))
+    }
+    out
+}
+
+/// The bytes of a sum of literals and `times(n, literal)`, with `//` comments between them.
+priv fn java_string(code: str) -> Vec<u8> fails { Failed } {
+    let out: Vec<u8> = []
+    let s: [u8] = code
+    let times: u64 = 1
+    let at: u64 = 0
+    while at < s.len() {
+        if s[at] == '/' {
+            while at < s.len() && s[at] != '\n' { at += 1 }
+        } else if s[at] >= '0' && s[at] <= '9' {
+            times = 0
+            while s[at] >= '0' && s[at] <= '9' {
+                times = times * 10 + (s[at] - '0').to_u64()
+                at += 1
+            }
+        } else if s[at] == '"' {
+            let text: Vec<u8> = []
+            at += 1
+            while s[at] != '"' {
+                if s[at] == '\\' {
+                    at += 1
+                    if s[at] >= '0' && s[at] <= '7' {
+                        // Google writes them all with three digits.
+                        text.push((s[at] - '0') * 64 + (s[at + 1] - '0') * 8 + (s[at + 2] - '0'))
+                        at += 2
+                    } else {
+                        text.push(match s[at] {
+                            'n' => '\n'
+                            't' => '\t'
+                            '"' => '"'
+                            '\'' => '\''
+                            '\\' => '\\'
+                            _ => fail Failed { why: "an escape that this does not know in $code" }
+                        })
+                    }
+                } else { text.push(s[at]) }
+                at += 1
+            }
+            at += 1
+            for _ in 0..times { out.push_bytes(text) }
+            times = 1
+        } else { at += 1 }
+    }
+    out
+}
+
+/// What `text` has between the first `before` and the first `after` that follows.
+priv fn between(text: str, before: str, after: str) -> str fails { Failed } {
+    let from = text.find(before) ?? std.u64.MAX
+    if from == std.u64.MAX { fail Failed { why: "SynthTest.java: `$before` is missing" } }
+    let start = from + before.len()
+    let to = text.find_from(after, start) ?? std.u64.MAX
+    if to == std.u64.MAX { fail Failed { why: "SynthTest.java: `$after` is missing" } }
+    text[start..to].clone()
+}
+
+/// `fingerprintStream` of BundleHelper.java: CRC-64 of ECMA-182, reflected.
+priv fn crc64(data: [u8]) -> u64 {
+    let crc = std.u64.MAX
+    for byte in data {
+        crc ^= byte.to_u64()
+        for _ in 0..8u64 { crc = if crc & 1 == 1 { (crc >> 1) ^ 0xC96C5795D7870F42 } else { crc >> 1 } }
+    }
+    ~crc
+}

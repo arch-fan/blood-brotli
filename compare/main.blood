@@ -1,0 +1,170 @@
+/// `compare [LEVEL]... [FILE]...` compresses each file at each level with `brotli_encode` and with
+/// Google's command line tool, both with a window of 2^24, and prints the sizes, the times and the
+/// memory. By default, all the levels and the files of Google's tests that are not compressed.
+///
+/// Both do the same: a process of their own reads the file in pieces, knowing how long it is, and
+/// writes another file. One runs at a time. The time is that of the processor, in the program and
+/// in the system for it: the least of a few runs, without what an empty file takes, which is
+/// starting above all. The memory is the most that a process had for any of the files.
+namespace compare
+
+const TESTDATA: str = "target/google-brotli/tests/testdata"
+const GOOGLE: str = "target/brotli-ref"
+const WINDOW_LOG: u64 = 24
+/// Times are measured again up to so many times while they add up to less than this.
+const RUNS: u64 = 15
+const ENOUGH_NS: u64 = 1_000_000_000
+/// How much of the file is read at once, as Google's tool does.
+const PIECE: u64 = 1 << 19
+/// What the processes write.
+const OUTPUT: str = "target/compare-output"
+const EMPTY: str = "target/compare-empty"
+
+pub struct Failed { pub why: str }
+
+/// What compressing took.
+@derive(Copy)
+struct Cost {
+    size: u64 = 0
+    ns: u64 = 0
+    memory: u64 = 0
+}
+
+@derive(Copy, Eq)
+enum Who { Ours, Google }
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.sys.ProcSys } {
+        let words = std.os.args()
+        try { if words.len() == 4 && words[0] == "--compress" { compress(words)? } else { run(words)? } } catch {
+            Failed { why } => {
+                std.sys.Stdio.eprintln("compare: $why")
+                return 1
+            }
+        }
+    }
+    0
+}
+
+priv fn run(words: Vec<str>) needs { std.sys.Fs, std.sys.ProcSys, std.sys.Process, std.sys.Stdio } fails { Failed } {
+    let levels: Vec<u64> = []
+    let files: Vec<str> = []
+    for word in words {
+        match (try std.num.parse_u64(word)).ok() {
+            .Some(level) => if level <= 11 { levels.push(level) } else { fail Failed { why: "levels go from 0 to 11" } }
+            .None => files.push(word.clone())
+        }
+    }
+    if levels.is_empty() { for level in 0..12u64 { levels.push(level) } }
+    if files.is_empty() { files = test_files()? }
+    let total: u64 = 0
+    for file in files { total += size_of_file(file)? }
+    say("${files.len()} files, $total bytes, window 2^$WINDOW_LOG\n")?
+    say("| Level | Size | Google | Difference | Time | Google | Memory | Google |")?
+    say("| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")?
+    std.sys.Fs.write(EMPTY, []) catch { e => fail Failed { why: "$e" } }
+    for level in levels {
+        let ours = all(.Ours, files, level)?
+        let google = all(.Google, files, level)?
+        say("| $level | ${ours.size} | ${google.size} | ${percent(ours.size, google.size)} | ${seconds(ours.ns)} | ${seconds(google.ns)} | ${megabytes(ours.memory)} | ${megabytes(google.memory)} |")?
+    }
+    for file in [EMPTY, OUTPUT] { std.sys.Fs.remove(file) catch { e => fail Failed { why: "$e" } } }
+}
+
+/// The files of Google's tests, without the ones that hold compressed streams.
+priv fn test_files() -> Vec<str> needs { std.sys.Fs } fails { Failed } {
+    let out: Vec<str> = []
+    let entries = std.sys.Fs.list(TESTDATA) catch { e => fail Failed { why: "$e: run `mise run google`" } }
+    for entry in entries {
+        if entry.name.contains(".compressed") { continue }
+        out.push("$TESTDATA/${entry.name}")
+    }
+    out.sort()
+    out
+}
+
+/// What all the files take, one by one.
+priv fn all(who: Who, files: Vec<str>, level: u64) -> Cost needs { std.sys.Fs, std.sys.ProcSys, std.sys.Process } fails { Failed } {
+    let start = measure(who, EMPTY, level)?.ns
+    let sum = Cost {}
+    for file in files {
+        let one = measure(who, file, level)?
+        sum = Cost { size: sum.size + one.size, ns: sum.ns + one.ns - std.num.min(start, one.ns), memory: std.num.max(sum.memory, one.memory) }
+    }
+    sum
+}
+
+priv fn measure(who: Who, file: str, level: u64) -> Cost needs { std.sys.Fs, std.sys.ProcSys, std.sys.Process } fails { Failed } {
+    let (best, spent) = (Cost { ns: std.u64.MAX }, 0u64)
+    for _ in 0..RUNS {
+        let one = start(who, file, level)?
+        best = Cost { size: one.size, ns: std.num.min(best.ns, one.ns), memory: std.num.max(best.memory, one.memory) }
+        spent += one.ns
+        if spent >= ENOUGH_NS { break }
+    }
+    best
+}
+
+/// Compresses `file` in another process.
+priv fn start(who: Who, file: str, level: u64) -> Cost needs { std.sys.Fs, std.sys.ProcSys, std.sys.Process } fails { Failed } {
+    let program = if who == .Google { GOOGLE.clone() } else { std.sys.Process.self_path() catch { e => fail Failed { why: "$e" } } }
+    let args: Vec<str> = match who {
+        .Ours => [program.clone(), "--compress", "$level", file.clone(), OUTPUT.clone()]
+        .Google => [program.clone(), "--quality=$level", "--lgwin=$WINDOW_LOG", "--force", "--output=$OUTPUT", file.clone()]
+    }
+    let pid = std.sys.SpawnPid { value: 0 }
+    let code = std.sys.ProcSys.spawn_attrs(mut pid, program, .None, .None, args, std.sys.inherited_env()) catch { std.os.Errno { code } => code }
+    if code != 0 { fail Failed { why: "$program: error $code: run `mise run google`" } }
+    let (exit, used) = std.perf.wait4_rusage(pid.value) catch { std.os.Errno { code } => fail Failed { why: "$program: error $code" } }
+    if !(exit is .Code { code: 0 }) { fail Failed { why: "$program could not compress $file" } }
+    Cost { size: size_of_file(OUTPUT)?, ns: used.user_ns + used.sys_ns, memory: used.peak_rss_bytes ?? 0 }
+}
+
+/// What our process does: --compress LEVEL INPUT OUTPUT.
+priv fn compress(words: Vec<str>) needs { std.sys.Fs } fails { Failed } {
+    let level = std.num.parse_u64(words[1]) catch { _ => fail Failed { why: "no level" } }
+    let size_hint = size_of_file(words[2])?
+    let e = brotli_encode.Encoder.with_options(.{ level: level.to_u8(), window_log: WINDOW_LOG, size_hint }) catch { e => fail Failed { why: "$e" } }
+    try {
+        let input = std.sys.Fs.open(words[2], .Read)?
+        defer std.sys.close_quiet(move input)
+        let output = std.sys.Fs.open(words[3], .Truncate)?
+        defer std.sys.close_quiet(move output)
+        let piece = std.bytes.Bytes.with_capacity(PIECE)
+        let out: Vec<u8> = []
+        let at: u64 = 0
+        while true {
+            piece.clear()
+            let n = std.sys.Fs.read_at(input, at, PIECE, mut piece)?
+            if n == 0 { break }
+            at += n
+            e.push(piece.view_of(), mut out)?
+            std.sys.Fs.write_all(output, out)?
+            out.clear()
+        }
+        e.finish(mut out)?
+        std.sys.Fs.write_all(output, out)?
+    } catch { _ => fail Failed { why: "${words[2]}: could not read it, compress it or write it" } }
+}
+
+priv fn size_of_file(file: str) -> u64 needs { std.sys.Fs } fails { Failed } { (std.sys.Fs.stat(file) catch { e => fail Failed { why: "$e: run `mise run google`" } }).len }
+
+priv fn say(line: str) needs { std.sys.Stdio } fails { Failed } {
+    std.sys.Stdio.write_out("$line\n") catch { e => fail Failed { why: "$e" } }
+}
+
+priv fn seconds(ns: u64) -> str {
+    let ms = (ns + 500_000) / 1_000_000
+    "${ms / 1000}.${ms % 1000 / 100}${ms % 100 / 10}${ms % 10} s"
+}
+
+priv fn megabytes(bytes: u64) -> str {
+    let tenths = (bytes * 10 + 500_000) / 1_000_000
+    "${tenths / 10}.${tenths % 10} MB"
+}
+
+priv fn percent(ours: u64, theirs: u64) -> str {
+    let (more, less) = (std.num.max(ours, theirs), std.num.min(ours, theirs))
+    let hundredths = ((more - less) * 10000 + theirs / 2) / std.num.max(theirs, 1)
+    "${if ours < theirs { "−" } else { "+" }}${hundredths / 100}.${hundredths % 100 / 10}${hundredths % 10} %"
+}

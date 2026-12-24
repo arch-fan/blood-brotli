@@ -1,0 +1,447 @@
+/// Meta-blocks: which codes a stretch of commands is written with, and what they cost.
+namespace brotli_encode.core
+
+/// The context of a literal is `first[the byte before] | second[the one before that]`
+/// (RFC 7932, section 7.1).
+struct ContextMode {
+    first: [u8; 256]
+    second: [u8; 256]
+}
+
+const MODES: [ContextMode; 4] = [
+    ContextMode { first: bytes_map(0), second: [0u8; 256] }
+    ContextMode { first: bytes_map(1), second: [0u8; 256] }
+    ContextMode { first: UTF8_FIRST, second: UTF8_SECOND }
+    ContextMode { first: bytes_map(2), second: SIGNED }
+]
+
+/// 0: the low six bits; 1: the high six; 2: the signed classes, moved up.
+fn bytes_map(kind: u8) -> [u8; 256] {
+    let out = [0u8; 256]
+    for i in 0..256u64 {
+        out[i] = match kind {
+            0 => (i & 63).to_u8()
+            1 => (i >> 2).to_u8()
+            _ => SIGNED[i] << 3
+        }
+    }
+    out
+}
+
+/// A stretch of commands and everything needed to write them.
+struct MetaBlock {
+    commands: Vec<Command>
+    coding: Distances
+    literal_blocks: Blocks
+    command_blocks: Blocks
+    distance_blocks: Blocks
+    mode: u64
+    /// 64 contexts per literal block type, 4 per distance block type.
+    literal_codes: Groups
+    distance_codes: Groups
+    /// Counts for each command block type.
+    command_counts: Vec<u32>
+}
+
+/// Which block each symbol of one kind is in.
+@derive(Copy)
+struct Cursor {
+    block: u64
+    left: u32
+}
+
+fn Cursor.new(b: Blocks) -> Cursor { Cursor { block: 0, left: b.lengths[0] } }
+
+/// Moves on by a symbol. Returns whether a new block starts with it.
+@inline
+@overflow(wrap)
+fn Cursor.next(mut c: Cursor, b: Blocks) -> bool {
+    let switch = c.left == 0
+    if switch {
+        c.block += 1
+        c.left = b.lengths[c.block]
+    }
+    c.left -= 1
+    switch
+}
+
+/// The byte `back` places before `at`, or 0 before the start.
+@inline
+fn before(data: [u8], at: u64, back: u64) -> u8 { if at >= back { data[at - back] } else { 0 } }
+
+/// Chooses block types, contexts and codes for `commands`, which start at `from`.
+fn MetaBlock.build(data: [u8], from: u64, move commands: Vec<Command>, mode: u64, division: Division) -> MetaBlock {
+    match division {
+        .Whole | .Quick => MetaBlock.quick(data, from, move commands, mode)
+        .Good => MetaBlock.best(data, from, move commands, mode, 1)
+        _ => MetaBlock.best(data, from, move commands, mode, 2)
+    }
+}
+
+/// Blocks found in one pass. All the block types join the contexts of the literals in the same
+/// way, and distances have none.
+@overflow(wrap)
+fn MetaBlock.quick(data: [u8], from: u64, move commands: Vec<Command>, mode: u64) -> MetaBlock {
+    let symbols: Vec<u16> = Vec.with_capacity(commands.len())
+    for c in commands { symbols.push(c.symbol) }
+    let coding = best_coding(commands)
+    let far: Vec<u16> = []
+    for i in 0..commands.len() {
+        if commands[i].has_distance() { far.push(coding.symbol(commands[i].distance.to_u64()).0.to_u16()) }
+    }
+    let alike = join(literal_counts(data, from, commands, one_block(commands), mode), 256, 64, QUICK_CONTEXTS)
+    let literals = split_quick(literal_symbols(data, from, commands, mode, alike), QuickSplitting { contexts: alike.count, ..QUICK_LITERALS })
+    let instructions = split_quick(symbols, QUICK_INSERTS)
+    let distances = split_quick(far, QuickSplitting { alphabet: coding.size(), ..QUICK_COPIES })
+    let group: Vec<u32> = Vec.with_capacity(64 * literals.blocks.count)
+    for t in 0..literals.blocks.count { for g in alike.group { group.push(t.to_u32() * alike.count.to_u32() + g) } }
+    let distance_group: Vec<u32> = Vec.with_capacity(4 * distances.blocks.count)
+    for t in 0..distances.blocks.count { for _ in 0..4u64 { distance_group.push(t.to_u32()) } }
+    let literal_count = literals.blocks.count * alike.count
+    let distance_count = distances.blocks.count
+    MetaBlock {
+        commands
+        coding
+        literal_blocks: literals.blocks
+        command_blocks: instructions.blocks
+        distance_blocks: distances.blocks
+        mode
+        literal_codes: Groups { group, count: literal_count, counts: literals.counts }
+        distance_codes: Groups { group: distance_group, count: distance_count, counts: distances.counts }
+        command_counts: instructions.counts
+    }
+}
+
+/// Blocks and contexts that take the fewest bits, among many tried.
+fn MetaBlock.best(data: [u8], from: u64, move commands: Vec<Command>, mode: u64, tries: u64) -> MetaBlock {
+    let symbols: Vec<u16> = Vec.with_capacity(commands.len())
+    for c in commands { symbols.push(c.symbol) }
+    let coding = best_coding(commands)
+    let far: Vec<u16> = []
+    for i in 0..commands.len() {
+        if commands[i].has_distance() { far.push((copy_context(commands[i]) * 544 + coding.symbol(commands[i].distance.to_u64()).0).to_u16()) }
+    }
+    let literal_blocks = split_literals(data, from, commands, mode, tries)
+    let literal_codes = join(literal_counts(data, from, commands, literal_blocks, mode), 256, 64, 256)
+    // Blocks found in one pass are shorter, and are better for some data.
+    let others = split_bytes(literals_of(data, from, commands), BEST_WORTH)
+    if others.count > 1 {
+        let codes = join(literal_counts(data, from, commands, others, mode), 256, 64, 256)
+        if literals_size(others, codes) < literals_size(literal_blocks, literal_codes) {
+            literal_blocks = move others
+            literal_codes = move codes
+        }
+    }
+    let command_blocks = split(symbols, INSERTS, tries)
+    let distance_blocks = split(far, COPIES, tries)
+    let command_counts: Vec<u32> = Vec.filled(command_blocks.count * COMMANDS, 0u32)
+    let far_counts: Vec<u32> = Vec.filled(distance_blocks.count * 4 * coding.size(), 0u32)
+    let command_cursor = Cursor.new(command_blocks)
+    let distance_cursor = Cursor.new(distance_blocks)
+    let k: u64 = 0
+    for i in 0..commands.len() {
+        let symbol = symbols[i].to_u64()
+        command_cursor.next(command_blocks)
+        command_counts[command_blocks.types[command_cursor.block].to_u64() * COMMANDS + symbol] += 1
+        if commands[i].has_distance() {
+            distance_cursor.next(distance_blocks)
+            let row = distance_blocks.types[distance_cursor.block].to_u64() * 4 + copy_context(commands[i])
+            far_counts[row * coding.size() + far[k].to_u64() % 544] += 1
+            k += 1
+        }
+    }
+    let distance_codes = join(far_counts, coding.size(), 64, 256)
+    MetaBlock {
+        commands
+        coding
+        literal_blocks
+        command_blocks
+        distance_blocks
+        mode
+        literal_codes
+        distance_codes
+        command_counts
+    }
+}
+
+@inline
+fn copy_context(c: Command) -> u64 { std.num.min(c.length().to_u64(), 5) - 2 }
+
+/// Bits that a new code for bytes has to save, one after another.
+const BEST_WORTH: u64 = 350
+
+/// All the literals of `commands`, one after another.
+fn literals_of(data: [u8], from: u64, commands: Vec<Command>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let at = from
+    for c in commands {
+        out.push_bytes(data[at..at + c.insert.to_u64()])
+        at += (c.insert + c.copy).to_u64()
+    }
+    out
+}
+
+/// About how many bits literals take with these blocks and codes, times 2^16.
+fn literals_size(blocks: Blocks, codes: Groups) -> u64 {
+    rows_size(codes.counts) + ((LITERALS.switch_cost / 256 * blocks.lengths.len() + TYPE_BITS * blocks.count) << 16)
+}
+
+/// Finds blocks of literals, with contexts that are alike as one.
+fn split_literals(data: [u8], from: u64, commands: Vec<Command>, mode: u64, tries: u64) -> Blocks {
+    let alike = join(literal_counts(data, from, commands, one_block(commands), mode), 256, 64, 16)
+    split(literal_symbols(data, from, commands, mode, alike), Splitting { contexts: alike.count, ..LITERALS }, tries)
+}
+
+/// The literals of `commands`, with the group of each one's context: group * 256 + literal.
+@overflow(wrap)
+fn literal_symbols(data: [u8], from: u64, commands: Vec<Command>, mode: u64, alike: Groups) -> Vec<u16> {
+    let out: Vec<u16> = []
+    let at = from
+    for c in commands {
+        let one = before(data, at, 1)
+        let two = before(data, at, 2)
+        for byte in data[at..at + c.insert.to_u64()] {
+            let context = (MODES[mode].first[one.to_u64()] | MODES[mode].second[two.to_u64()]).to_u64()
+            out.push((alike.group[context] * 256 + byte.to_u32()).to_u16())
+            two = one
+            one = byte
+        }
+        at += (c.insert + c.copy).to_u64()
+    }
+    out
+}
+
+/// All the literals of `commands` as one block.
+fn one_block(commands: Vec<Command>) -> Blocks {
+    let whole: u32 = 0
+    for c in commands { whole += c.insert }
+    Blocks { types: [0], lengths: [whole], count: 1 }
+}
+
+/// Literals that are enough to compare the context modes.
+const SAMPLE: u64 = 1 << 15
+
+/// The context mode that tells the most about the literals.
+fn best_mode(data: [u8], from: u64, commands: Vec<Command>) -> u64 {
+    let best: u64 = 0
+    let least = std.u64.MAX
+    for mode in 0..4u64 {
+        let counts = sampled_counts(data, from, commands, mode)
+        let bits = populations(joined(histograms(counts, 256, 256), 64, 256), 256)
+        if bits < least {
+            least = bits
+            best = mode
+        }
+    }
+    best
+}
+
+/// How often each literal comes in each context, in stretches of up to 256 spread all over that
+/// have [[SAMPLE]] literals or a few more.
+@overflow(wrap)
+fn sampled_counts(data: [u8], from: u64, commands: Vec<Command>, mode: u64) -> Vec<u32> {
+    let counts: Vec<u32> = Vec.filled(64 * 256, 0u32)
+    let whole = one_block(commands).lengths[0].to_u64()
+    // Out of this many literals, 256 count.
+    let period = std.num.max(256 * whole / SAMPLE, 256)
+    let phase: u64 = 0
+    let at = from
+    for c in commands {
+        let end = at + c.insert.to_u64()
+        while at < end {
+            if phase >= 256 {
+                let some = std.num.min(period - phase, end - at)
+                at += some
+                phase += some
+                if phase == period { phase = 0 }
+                continue
+            }
+            let some = std.num.min(256 - phase, end - at)
+            count_literals(data, at, some, mode, mut counts, 0)
+            at += some
+            phase += some
+            if phase == period { phase = 0 }
+        }
+        at += c.copy.to_u64()
+    }
+    counts
+}
+
+/// Counts the `len` literals at `at` in the 64 rows of `counts` from `row` on, one per context.
+@inline
+@overflow(wrap)
+fn count_literals(data: [u8], at: u64, len: u64, mode: u64, mut counts: Vec<u32>, row: u64) {
+    let one = before(data, at, 1)
+    let two = before(data, at, 2)
+    let first: [u8] = MODES[mode].first
+    let second: [u8] = MODES[mode].second
+    for byte in data[at..at + len] {
+        let context = (first[one.to_u64()] | second[two.to_u64()]).to_u64()
+        counts[(row + context) * 256 + byte.to_u64()] += 1
+        two = one
+        one = byte
+    }
+}
+
+/// How often each literal comes in each block type and context.
+@overflow(wrap)
+fn literal_counts(data: [u8], from: u64, commands: Vec<Command>, blocks: Blocks, mode: u64) -> Vec<u32> {
+    let counts: Vec<u32> = Vec.filled(blocks.count * 64 * 256, 0u32)
+    let block: u64 = 0
+    let left = blocks.lengths[0].to_u64()
+    let at = from
+    for c in commands {
+        let end = at + c.insert.to_u64()
+        while at < end {
+            if left == 0 {
+                block += 1
+                left = blocks.lengths[block].to_u64()
+            }
+            let some = std.num.min(left, end - at)
+            count_literals(data, at, some, mode, mut counts, blocks.types[block].to_u64() * 64)
+            at += some
+            left -= some
+        }
+        at += c.copy.to_u64()
+    }
+    counts
+}
+
+/// The way to write distances that takes the fewest bits, blocks and contexts aside.
+fn best_coding(commands: Vec<Command>) -> Distances {
+    let best = Distances { postfix: 0, direct: 0 }
+    let least = std.u64.MAX
+    let counts: Vec<u32> = Vec.filled(544, 0u32)
+    for postfix in 0..4u64 {
+        let worse: u64 = 0
+        for step in 0..16u64 {
+            let coding = Distances { postfix, direct: step << postfix }
+            for c in mut counts { c = 0 }
+            let bits: u64 = 0
+            for i in 0..commands.len() {
+                if !commands[i].has_distance() { continue }
+                let (symbol, extra, _) = coding.symbol(commands[i].distance.to_u64())
+                counts[symbol] += 1
+                bits += extra
+            }
+            bits = (bits << 16) + population(counts)
+            if bits < least {
+                least = bits
+                best = coding
+                worse = 0
+            } else {
+                worse += 1
+                if worse == 2 { break }
+            }
+        }
+    }
+    best
+}
+
+/// What each symbol costs where, to parse the same data again.
+@overflow(wrap)
+fn MetaBlock.costs(m: MetaBlock, data: [u8], from: u64, to: u64) -> Costs {
+    let out = Costs {
+        from
+        literals: Vec.with_capacity(to - from + 1)
+        commands: Vec.with_capacity(m.command_counts.len())
+        distances: Vec.with_capacity(m.distance_codes.group.len() * m.coding.size())
+        coding: m.coding
+        command_types: []
+        distance_types: []
+    }
+    for t in 0..m.command_blocks.count { brotli_encode.cost.prices(m.command_counts.view_of()[t * COMMANDS..(t + 1) * COMMANDS], mut out.commands) }
+    let size = m.coding.size()
+    for g in m.distance_codes.group { brotli_encode.cost.prices(m.distance_codes.counts.view_of()[g.to_u64() * size..(g.to_u64() + 1) * size], mut out.distances) }
+    let literals: Vec<u32> = Vec.with_capacity(m.literal_codes.counts.len())
+    for g in 0..m.literal_codes.count { brotli_encode.cost.prices(m.literal_codes.counts.view_of()[g * 256..(g + 1) * 256], mut literals) }
+    let literal_cursor = Cursor.new(m.literal_blocks)
+    let command_cursor = Cursor.new(m.command_blocks)
+    let distance_cursor = Cursor.new(m.distance_blocks)
+    out.command_types.push((0, 0))
+    out.distance_types.push((0, 0))
+    let sum: u32 = 0
+    let at = from
+    let one = before(data, at, 1)
+    let two = before(data, at, 2)
+    for c in m.commands {
+        if command_cursor.next(m.command_blocks) {
+            out.command_types.push(((at - from).to_u32(), m.command_blocks.types[command_cursor.block]))
+        }
+        let copy = at + c.insert.to_u64()
+        let end = copy + c.copy.to_u64()
+        if c.has_distance() && distance_cursor.next(m.distance_blocks) {
+            out.distance_types.push(((copy - from).to_u32(), m.distance_blocks.types[distance_cursor.block]))
+        }
+        while at < end {
+            if at < copy { literal_cursor.next(m.literal_blocks) }
+            let byte = data[at]
+            let context = (MODES[m.mode].first[one.to_u64()] | MODES[m.mode].second[two.to_u64()]).to_u64()
+            let g = m.literal_codes.group[m.literal_blocks.types[literal_cursor.block].to_u64() * 64 + context].to_u64()
+            out.literals.push(sum)
+            sum += literals[g * 256 + byte.to_u64()]
+            two = one
+            one = byte
+            at += 1
+        }
+    }
+    out.literals.push(sum)
+    out
+}
+
+const UTF8_FIRST: [u8; 256] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 4, 0, 0, 4, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    8, 12, 16, 12, 12, 20, 12, 16, 24, 28, 12, 12, 32, 12, 36, 12,
+    44, 44, 44, 44, 44, 44, 44, 44, 44, 44, 32, 32, 24, 40, 28, 12,
+    12, 48, 52, 52, 52, 48, 52, 52, 52, 48, 52, 52, 52, 52, 52, 48,
+    52, 52, 52, 52, 52, 48, 52, 52, 52, 52, 52, 24, 12, 28, 12, 12,
+    12, 56, 60, 60, 60, 56, 60, 60, 60, 56, 60, 60, 60, 60, 60, 56,
+    60, 60, 60, 60, 60, 56, 60, 60, 60, 60, 60, 24, 12, 28, 12, 0,
+    0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1,
+    0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1,
+    0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1,
+    0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1,
+    2, 3, 2, 3, 2, 3, 2, 3, 2, 3, 2, 3, 2, 3, 2, 3,
+    2, 3, 2, 3, 2, 3, 2, 3, 2, 3, 2, 3, 2, 3, 2, 3,
+    2, 3, 2, 3, 2, 3, 2, 3, 2, 3, 2, 3, 2, 3, 2, 3,
+    2, 3, 2, 3, 2, 3, 2, 3, 2, 3, 2, 3, 2, 3, 2, 3,
+]
+
+const UTF8_SECOND: [u8; 256] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1,
+    1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1,
+    1, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
+    3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 1, 1, 1, 1, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+]
+
+const SIGNED: [u8; 256] = [
+    0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
+    3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
+    3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
+    3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
+    4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4,
+    4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4,
+    4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4,
+    4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4,
+    5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5,
+    5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5,
+    5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5,
+    6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 7,
+]

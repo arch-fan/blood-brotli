@@ -1,0 +1,215 @@
+namespace brotli_encode
+
+priv const TEXT: str = "brotli brotli brotli brotli brotli brotli brotli brotli"
+
+priv fn check_decodes(stream: [u8], want: [u8]) fails { brotli.Error } {
+    assert brotli.decompress(stream, want.len() + 1)? == want
+}
+
+test "compressing at once" {
+    check_decodes(compress(TEXT), TEXT)?
+    check_decodes(compress(""), "")?
+    let out: Vec<u8> = [7]
+    let size = compress_into(TEXT, mut out)
+    assert out.len() == size + 1 && out[0] == 7
+    check_decodes(out.view_of()[1..], TEXT)?
+}
+
+test "every level and window" {
+    for level in 0..12u8 { check_decodes(compress_level(TEXT, level)?, TEXT)? }
+    for window_log in 10..25u64 { check_decodes(compress_with_options(TEXT, EncodeOptions { window_log })?, TEXT)? }
+}
+
+test "options out of range are refused" {
+    assert (try compress_level(TEXT, 12)).err() == .Some(.InvalidLevel)
+    assert (try compress_with_options(TEXT, EncodeOptions { window_log: 9 })).err() == .Some(.InvalidWindow)
+    assert (try compress_with_options(TEXT, EncodeOptions { window_log: 25 })).err() == .Some(.InvalidWindow)
+}
+
+test "after a flush, all of the input so far can be decoded" {
+    let e = Encoder.with_options(EncodeOptions { level: 5 })?
+    let out: Vec<u8> = []
+    let sent = ""
+    for piece in ["first", "", "second", "third"] {
+        e.push(piece, mut out)?
+        e.flush(mut out)?
+        sent.push(piece)
+        // An empty last meta-block ends the stream here.
+        let ended = out.clone()
+        ended.push(3)
+        check_decodes(ended, sent)?
+    }
+    e.finish(mut out)?
+    check_decodes(out, sent)?
+}
+
+test "nothing comes after the end" {
+    let e = Encoder.new()
+    let out: Vec<u8> = []
+    e.finish(mut out)?
+    let size = out.len()
+    assert (try e.push("hi", mut out)).err() == .Some(.Finished)
+    assert (try e.flush(mut out)).err() == .Some(.Finished)
+    assert (try e.finish(mut out)).err() == .Some(.Finished)
+    assert out.len() == size
+}
+
+const LEVELS_TRIED: [u8; 5] = [0, 3, 5, 9, 11]
+
+priv fn check_levels(data: [u8]) fails { brotli.Error, EncodeError } {
+    for level in LEVELS_TRIED { check_decodes(compress_level(data, level)?, data)? }
+}
+
+test "small inputs" {
+    check_levels("a")?
+    check_levels("aa")?
+    check_levels("hello, hello world")?
+    check_levels("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>The title</title></head><body><p>Hello</p></body></html>")?
+}
+
+test "nothing takes one byte" {
+    for level in 0..12u8 { assert compress_level("", level)?.len() == 1 }
+}
+
+test "every byte" {
+    let data: Vec<u8> = []
+    for i in 0..1000u64 { data.push((i & 255).to_u8()) }
+    for n in 0..30u64 { check_levels(data.view_of()[n..n + 256 + 10 * n])? }
+}
+
+// All the code lengths are 8 then, which one repeat code stands for.
+test "every byte equally often" {
+    let data: Vec<u8> = []
+    let state: u64 = 1
+    for _ in 0..1024u64 {
+        state = (state * 2741 + 12345) & 1023
+        data.push((state >> 2).to_u8())
+    }
+    data.append_copy(data.clone())
+    check_levels(data)?
+}
+
+/// Lines with numbers: they have copies near and far, and no two are the same.
+priv fn lines(size: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(size + 40)
+    let i: u64 = 0
+    while out.len() < size {
+        out.push_bytes("line $i has ${i * 7919 % 1009} things\n")
+        i += 1
+    }
+    out
+}
+
+test "a stream much longer than its window takes little memory" {
+    let data = lines(400_000)
+    for level in [1u8, 5, 10] {
+        let e = Encoder.with_options(EncodeOptions { level, window_log: 12 })?
+        let out: Vec<u8> = []
+        let at: u64 = 0
+        while at < data.len() {
+            let to = std.num.min(at + 100_000, data.len())
+            e.push(data.view_of()[at..to], mut out)?
+            if at % 300_000 == 0 { e.flush(mut out)? }
+            assert e.stream.data.len() <= (2 << 12) + (1 << 18)
+            at = to
+        }
+        e.finish(mut out)?
+        check_decodes(out, data)?
+        assert out.len() < data.len() / 3
+    }
+}
+
+test "what the dictionary has takes a few bytes" {
+    let data = lines(4096)
+    let dict = Dict.raw_content(data)
+    assert dict.content() == data
+    for level in 0..12u8 {
+        let out = compress_with_dict_options(data, dict, EncodeOptions { level })?
+        assert out.len() < 20
+        let e = Encoder.with_dict(EncodeOptions { level }, dict)?
+        let streamed: Vec<u8> = []
+        e.push(data, mut streamed)?
+        e.finish(mut streamed)?
+        assert streamed == out
+    }
+}
+
+/// Bytes that look random, and only compress where they repeat.
+priv fn noise(size: u64, seed: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(size)
+    let state = seed
+    for _ in 0..size {
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        out.push((state >> 56).to_u8())
+    }
+    out
+}
+
+test "every level with text, with bytes and with both" {
+    // Records of 16 bytes, of which few change.
+    let records: Vec<u8> = []
+    for i in 0..6000u64 {
+        records.push_bytes([1, 0, 0, 0, (i & 255).to_u8(), (i >> 8).to_u8(), 0, 0, (i * i % 251).to_u8(), 7, 0, 128, 0, 0, 200, 255])
+    }
+    let both = lines(100_000)
+    both.append_copy(records)
+    both.append_copy(noise(70_000, 1))
+    both.append_copy(lines(50_000))
+    for level in 0..12u8 {
+        for data in [lines(200_000), records.clone(), both.clone()] {
+            check_decodes(compress_level(data, level)?, data)?
+        }
+    }
+}
+
+test "a stream takes any data, whatever the size hint" {
+    let data = lines(180_000)
+    data.append_copy(noise(3000, 2))
+    data.append_copy(lines(70_000))
+    // The second one is what the first call gives, which looks like all there is.
+    for size_hint in [1u64, 100_000, 253_000, 50_000_000] {
+        for level in 0..12u8 {
+            for window_log in [10u64, 16, 22] {
+                let e = Encoder.with_options(EncodeOptions { level, window_log, size_hint })?
+                let out: Vec<u8> = []
+                e.push(data.view_of()[..100_000], mut out)?
+                e.push(data.view_of()[100_000..100_010], mut out)?
+                e.flush(mut out)?
+                e.push(data.view_of()[100_010..], mut out)?
+                e.finish(mut out)?
+                check_decodes(out, data)?
+            }
+        }
+    }
+}
+
+test "copies inside of longer ones, across the pieces that the slowest levels take" {
+    let part = noise(9000, 3)
+    let data = noise(20_000, 4)
+    for i in 0..12u64 {
+        // Each time, all that came before, with one byte changed in the middle of some pieces.
+        data.append_copy(part)
+        data.append_copy(data.view_of()[i * 700..i * 700 + 11_000].to_vec())
+        data.push(i.to_u8())
+    }
+    for level in [10u8, 11] { check_decodes(compress_level(data, level)?, data)? }
+}
+
+test "noise takes a few bytes more than it has, and its copies are found all the same" {
+    let once = noise(150_000, 5)
+    let twice = once.clone()
+    twice.append_copy(once)
+    let mixed = lines(20_000)
+    mixed.append_copy(once)
+    mixed.append_copy(lines(20_000))
+    for level in 0..12u8 {
+        let out = compress_level(once, level)?
+        assert out.len() <= once.len() + 20
+        check_decodes(out, once)?
+        let both = compress_level(twice, level)?
+        // Level 0 does not reach that far.
+        assert level == 0 || both.len() < once.len() + 2000
+        check_decodes(both, twice)?
+        check_decodes(compress_level(mixed, level)?, mixed)?
+    }
+}

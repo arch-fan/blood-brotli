@@ -1,0 +1,465 @@
+/// Writes meta-blocks (RFC 7932, sections 6 to 9).
+namespace brotli_encode.core
+
+/// The order in which the lengths of the code length code are written.
+const LENGTH_ORDER: [u8; 18] = [1, 2, 3, 4, 0, 5, 17, 6, 16, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+/// The fixed code for those lengths, 0 to 5.
+const LENGTH_CODES: [u8; 6] = [0, 7, 3, 2, 1, 15]
+const LENGTH_SIZES: [u8; 6] = [2, 4, 3, 2, 2, 4]
+
+const BLOCK_BASE: [u32; 27] = [1, 5, 9, 13, 17, 25, 33, 41, 49, 65, 81, 97, 113, 145, 177, 209, 241, 305, 369, 497, 753, 1265, 2289, 4337, 8433, 16625, 16793841]
+const BLOCK_EXTRA: [u8; 26] = [2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 6, 6, 7, 8, 9, 10, 11, 12, 13, 24]
+
+/// Bits that say which of `size` symbols.
+fn symbol_bits(size: u64) -> u64 { 64 - (size - 1).leading_zeros() }
+
+/// Writes `symbol` with a code's `words`.
+@inline(always)
+@overflow(wrap)
+fn put_word(words: [u32], symbol: u64, mut w: brotli_encode.bits.Writer) {
+    let word = words[symbol].to_u64()
+    w.put(word & 0xffff, word >> 16)
+}
+
+/// Writes a code for symbols with these counts, with words of up to `limit` bits, and sets `words`
+/// to them.
+@overflow(wrap)
+fn put_code(counts: [u32], limit: u64, mut w: brotli_encode.bits.Writer, mut words: [u32]) {
+    let size = counts.len()
+    let lengths = [0u8; 704]
+    let present = brotli_encode.prefix.lengths(counts, limit, mut lengths)
+    if present > 4 {
+        put_lengths(lengths, size, mut w)
+        brotli_encode.prefix.words(lengths[0..size], mut words)
+        return
+    }
+    let bits = symbol_bits(size)
+    // The few symbols there are, the shorter words first.
+    let few = [0u64; 4]
+    let n: u64 = 0
+    for len in 1..4u8 {
+        for s in 0..size {
+            if lengths[s] == len {
+                few[n] = s
+                n += 1
+            }
+        }
+    }
+    if n < 2 {
+        // One symbol, which then takes no bits.
+        w.put(1, 4)
+        w.put(few[0], bits)
+        for x in mut words { x = 0 }
+        return
+    }
+    w.put(1 | ((n - 1) << 2), 4)
+    for i in 0..n { w.put(few[i], bits) }
+    if n == 4 { w.put(if lengths[few[0]] == 1 { 1 } else { 0 }, 1) }
+    brotli_encode.prefix.words(lengths[0..size], mut words)
+}
+
+/// Writes the first `all` code lengths, with their runs shortened where that helps.
+@overflow(wrap)
+fn put_lengths(lengths: [u8], all: u64, mut w: brotli_encode.bits.Writer) {
+    let size = all
+    while lengths[size - 1] == 0 { size -= 1 }
+    // Symbols, and << 8 the extra bits of the repeats.
+    let best = [0u16; 704]
+    let best_len: u64 = 0
+    let best_code = [0u8; 18]
+    let least = std.u64.MAX
+    for others in [true, false] {
+        let symbols = [0u16; 704]
+        let n = run_lengths(lengths[0..size], others, mut symbols)
+        let counts = [0u32; 18]
+        for x in symbols[0..n] { counts[(x & 255).to_u64()] += 1 }
+        let bits = 2 * counts[16].to_u64() + 3 * counts[17].to_u64()
+        let code = [0u8; 18]
+        let _ = brotli_encode.prefix.lengths(counts, 5, mut code)
+        bits += brotli_encode.prefix.size(counts, code)
+        for len in code { bits += LENGTH_SIZES[len.to_u64()].to_u64() }
+        if bits < least {
+            least = bits
+            best = symbols
+            best_len = n
+            best_code = code
+        }
+        // Without any, not repeating them would be the same.
+        if counts[16] == 0 { break }
+    }
+    let used: u64 = 0
+    for len in best_code { if len > 0 { used += 1 } }
+    // The reader stops once the code is complete, which one symbol alone never makes it.
+    let last: u64 = 18
+    if used > 1 { while best_code[LENGTH_ORDER[last - 1].to_u64()] == 0 { last -= 1 } }
+    let skip: u64 = 0
+    if best_code[1] == 0 && best_code[2] == 0 { skip = if best_code[3] == 0 { 3 } else { 2 } }
+    w.put(skip, 2)
+    for i in skip..last {
+        let len = best_code[LENGTH_ORDER[i].to_u64()].to_u64()
+        w.put(LENGTH_CODES[len].to_u64(), LENGTH_SIZES[len].to_u64())
+    }
+    let words = [0u32; 18]
+    brotli_encode.prefix.words(best_code, mut words)
+    // One symbol alone takes no bits, but a repeat still says how long it is.
+    if used < 2 { words = [0u32; 18] }
+    for x in best[0..best_len] {
+        let s = (x & 255).to_u64()
+        let word = words[s].to_u64()
+        let count = word >> 16
+        w.put((word & 0xffff) | ((x >> 8).to_u64() << count), count + if s < 16 { 0 } else { s - 14 })
+    }
+}
+
+/// Code lengths as symbols: 0 to 15, 16 to repeat the last one that wasn't 0 and 17 to repeat
+/// 0, with their extra bits << 8. Returns how many there are. `others` is whether to use 16.
+@overflow(wrap)
+fn run_lengths(lengths: [u8], others: bool, mut out: [u16]) -> u64 {
+    let n: u64 = 0
+    let last: u8 = 8
+    let i: u64 = 0
+    while i < lengths.len() {
+        let len = lengths[i]
+        let run: u64 = 1
+        if len == 0 { while i + run + 8 <= lengths.len() && std.bytes.load_u64_le(lengths, i + run) == 0 { run += 8 } }
+        while i + run < lengths.len() && lengths[i + run] == len { run += 1 }
+        i += run
+        if len > 0 && len != last {
+            out[n] = len.to_u16()
+            n += 1
+            last = len
+            run -= 1
+        }
+        // A run of a repeat's own symbol multiplies the count so far by 4 or by 8.
+        let bits: u64 = if len == 0 { 3 } else { 2 }
+        let symbol = bits.to_u16() + 14
+        // One more than a full repeat is shorter as a length and a repeat.
+        if run == 3 + (1 << bits) {
+            out[n] = len.to_u16()
+            n += 1
+            run -= 1
+        }
+        if run < 3 || (len > 0 && !others) {
+            for _ in 0..run {
+                out[n] = len.to_u16()
+                n += 1
+            }
+            continue
+        }
+        // The digits, the last one first.
+        let digits = [0u16; 8]
+        let count: u64 = 0
+        run -= 3
+        while true {
+            digits[count] = (run & ((1 << bits) - 1)).to_u16()
+            count += 1
+            run >>= bits
+            if run == 0 { break }
+            run -= 1
+        }
+        while count > 0 {
+            count -= 1
+            out[n] = symbol | (digits[count] << 8)
+            n += 1
+        }
+    }
+    n
+}
+
+/// Writes a count of 1 to 256 (section 9.2).
+fn put_count(count: u64, mut w: brotli_encode.bits.Writer) {
+    if count == 1 {
+        w.put(0, 1)
+        return
+    }
+    let bits = 63 - (count - 1).leading_zeros()
+    w.put(1 | (bits << 1), 4)
+    w.put(count - 1 - (1 << bits), bits)
+}
+
+/// The blocks of one kind, while they are written.
+struct Switches {
+    /// The codes for the types and for the lengths.
+    types: Vec<u32>
+    lengths: Vec<u32>
+    /// The block, how many symbols it has left, and its type.
+    block: u64
+    left: u64
+    current: u64
+    /// The type before.
+    last: u64
+}
+
+fn block_length_code(len: u64) -> u64 {
+    let code: u64 = 0
+    while BLOCK_BASE[code + 1] <= len { code += 1 }
+    code
+}
+
+/// The symbol for a block type: 0 is the one before the current, 1 the next one.
+fn type_symbol(kind: u64, last: u64, current: u64) -> u64 {
+    if kind == current + 1 { 1 } else if kind == last { 0 } else { kind + 2 }
+}
+
+/// Writes how the blocks of one kind divide, up to the first block's length.
+fn put_blocks(b: Blocks, mut w: brotli_encode.bits.Writer) -> Switches {
+    put_count(b.count, mut w)
+    let s = Switches {
+        types: Vec.filled(b.count + 2, 0u32)
+        lengths: Vec.filled(26, 0u32)
+        block: 0
+        left: b.lengths[0].to_u64()
+        current: 0
+        last: 1
+    }
+    if b.count == 1 { return s }
+    let types: Vec<u32> = Vec.filled(b.count + 2, 0u32)
+    let lengths: Vec<u32> = Vec.filled(26, 0u32)
+    let (last, current) = (1u64, 0u64)
+    for i in 0..b.types.len() {
+        let kind = b.types[i].to_u64()
+        if i > 0 {
+            types[type_symbol(kind, last, current)] += 1
+            last = current
+            current = kind
+        }
+        lengths[block_length_code(b.lengths[i].to_u64())] += 1
+    }
+    put_code(types, 15, mut w, mut s.types.view_of_mut())
+    put_code(lengths, 15, mut w, mut s.lengths.view_of_mut())
+    s.put_length(mut w)
+    s
+}
+
+fn Switches.put_length(s: Switches, mut w: brotli_encode.bits.Writer) {
+    let code = block_length_code(s.left)
+    put_word(s.lengths, code, mut w)
+    w.put(s.left - BLOCK_BASE[code].to_u64(), BLOCK_EXTRA[code].to_u64())
+}
+
+/// Goes on to the next block.
+@inline(never)
+fn Switches.next(mut s: Switches, b: Blocks, mut w: brotli_encode.bits.Writer) {
+    s.block += 1
+    s.left = b.lengths[s.block].to_u64()
+    let kind = b.types[s.block].to_u64()
+    put_word(s.types, type_symbol(kind, s.last, s.current), mut w)
+    s.last = s.current
+    s.current = kind
+    s.put_length(mut w)
+}
+
+/// Writes which code each context uses (section 7.3).
+fn put_context_map(g: Groups, mut w: brotli_encode.bits.Writer) {
+    put_count(g.count, mut w)
+    if g.count == 1 { return () }
+    let moved = move_to_front(g.group)
+    let best: Vec<(u32, u32)> = []
+    let best_runs: u64 = 0
+    let best_moved = false
+    let least = std.u64.MAX
+    for how in 8..14u64 {
+        let runs = how / 2
+        let list = map_symbols(if how % 2 == 0 { g.group } else { moved }, runs)
+        let counts: Vec<u32> = Vec.filled(g.count + runs, 0u32)
+        let bits: u64 = 0
+        for (symbol, _) in list {
+            counts[symbol.to_u64()] += 1
+            if symbol > 0 && symbol.to_u64() <= runs { bits += symbol.to_u64() }
+        }
+        bits = (bits << 16) + population(counts)
+        if bits < least {
+            least = bits
+            best = list
+            best_runs = runs
+            best_moved = how % 2 == 1
+        }
+    }
+    if best_runs == 0 { w.put(0, 1) } else { w.put(1 | ((best_runs - 1) << 1), 5) }
+    let counts: Vec<u32> = Vec.filled(g.count + best_runs, 0u32)
+    for (symbol, _) in best { counts[symbol.to_u64()] += 1 }
+    let words: Vec<u32> = Vec.filled(counts.len(), 0u32)
+    put_code(counts, 15, mut w, mut words.view_of_mut())
+    for (symbol, extra) in best {
+        put_word(words, symbol.to_u64(), mut w)
+        if symbol > 0 && symbol.to_u64() <= best_runs { w.put(extra.to_u64(), symbol.to_u64()) }
+    }
+    w.put(if best_moved { 1 } else { 0 }, 1)
+}
+
+/// Each value as its place in a list where the last ones used come first.
+fn move_to_front(values: Vec<u32>) -> Vec<u32> {
+    let list: Vec<u32> = Vec.from_fn(256) { i => i.to_u32() }
+    let out: Vec<u32> = []
+    for v in values {
+        let place: u64 = 0
+        while list[place] != v { place += 1 }
+        out.push(place.to_u32())
+        while place > 0 {
+            list[place] = list[place - 1]
+            place -= 1
+        }
+        list[0] = v
+    }
+    out
+}
+
+/// A context map's symbols: 0, then 1 to `runs` for runs of 2^symbol zeros and more (the extra
+/// bits say how many more), then the other values.
+fn map_symbols(values: Vec<u32>, runs: u64) -> Vec<(u32, u32)> {
+    let out: Vec<(u32, u32)> = []
+    let i: u64 = 0
+    while i < values.len() {
+        if values[i] > 0 {
+            out.push((values[i] + runs.to_u32(), 0))
+            i += 1
+            continue
+        }
+        let run: u64 = 0
+        while i < values.len() && values[i] == 0 {
+            run += 1
+            i += 1
+        }
+        while run > 0 {
+            let bits = std.num.min(63 - run.leading_zeros(), runs)
+            let some = std.num.min(run, (2 << bits) - 1)
+            out.push((bits.to_u32(), (some - (1 << bits)).to_u32()))
+            run -= some
+        }
+    }
+    out
+}
+
+/// Writes the header of a compressed meta-block: its length, and whether it's the last one.
+fn put_header(len: u64, last: bool, mut w: brotli_encode.bits.Writer) {
+    w.put(if last { 1 } else { 0 }, if last { 2 } else { 1 })
+    put_size(len, mut w)
+    if !last { w.put(0, 1) }
+}
+
+/// Writes the length of a meta-block.
+fn put_size(len: u64, mut w: brotli_encode.bits.Writer) {
+    let nibbles: u64 = if len > 1 << 20 { 6 } else if len > 1 << 16 { 5 } else { 4 }
+    w.put(nibbles - 4, 2)
+    w.put(len - 1, nibbles * 4)
+}
+
+/// Writes `data` as it is.
+fn put_stored(data: [u8], last: bool, mut w: brotli_encode.bits.Writer) {
+    w.put(0, 1)
+    put_size(data.len(), mut w)
+    w.put(1, 1)
+    w.align()
+    w.push_bytes(data)
+    // Stored bytes can't be the last meta-block: an empty one follows.
+    if last { w.put(3, 2) }
+}
+
+/// How many bits there will be after [[put_stored]].
+fn stored_size(w: brotli_encode.bits.Writer, len: u64, last: bool) -> u64 {
+    let nibbles: u64 = if len > 1 << 20 { 6 } else if len > 1 << 16 { 5 } else { 4 }
+    (w.len() + 4 + 4 * nibbles + 7) / 8 * 8 + 8 * len + if last { 2 } else { 0 }
+}
+
+/// Writes a command's symbol and the extra bits of its lengths, with a word of
+/// [[brotli_encode.prefix.words]] and the [[PARTS]] of the symbol.
+@inline(always)
+@overflow(wrap)
+fn put_command(c: Command, code: u64, mut p: brotli_encode.bits.Place, mut buf: [u8]) {
+    let count = (code >> 16) & 31
+    let insert = c.insert.to_u64() - ((code >> 31) & 0x7fff)
+    let copy = c.length().to_u64() - (code >> 46)
+    let insert_count = (code >> 21) & 31
+    let copy_count = (code >> 26) & 31
+    let bits = (code & 0xffff) | (insert << count)
+    count += insert_count
+    if count + copy_count > 56 {
+        p.put(mut buf, bits, count)
+        bits = 0
+        count = 0
+    }
+    p.put(mut buf, bits | (copy << count), count + copy_count)
+}
+
+/// Writes a meta-block for the `len` bytes of `data` at `from`.
+@overflow(wrap)
+fn MetaBlock.put(m: MetaBlock, data: [u8], from: u64, len: u64, last: bool, mut w: brotli_encode.bits.Writer) {
+    put_header(len, last, mut w)
+    let literal_blocks = put_blocks(m.literal_blocks, mut w)
+    let command_blocks = put_blocks(m.command_blocks, mut w)
+    let distance_blocks = put_blocks(m.distance_blocks, mut w)
+    w.put(m.coding.postfix, 2)
+    w.put(m.coding.direct >> m.coding.postfix, 4)
+    for _ in 0..m.literal_blocks.count { w.put(m.mode, 2) }
+    put_context_map(m.literal_codes, mut w)
+    put_context_map(m.distance_codes, mut w)
+    let literals = put_codes(m.literal_codes.counts, 256, mut w)
+    let symbols = put_codes(m.command_counts, COMMANDS, mut w)
+    let commands: Vec<u64> = Vec.with_capacity(symbols.len())
+    for i in 0..symbols.len() { commands.push(PARTS[i % COMMANDS] | symbols[i].to_u64()) }
+    let size = m.coding.size()
+    let distances = put_codes(m.distance_codes.counts, size, mut w)
+    let first: [u8] = MODES[m.mode].first
+    let second: [u8] = MODES[m.mode].second
+    let at = from
+    for c in m.commands {
+        if command_blocks.left == 0 { command_blocks.next(m.command_blocks, mut w) }
+        command_blocks.left -= 1
+        if w.place.full() { w.spill() }
+        put_command(c, commands[command_blocks.current * COMMANDS + c.symbol.to_u64()], mut w.place, mut w.buf.view_of_mut())
+        let left = c.insert.to_u64()
+        while left > 0 {
+            if literal_blocks.left == 0 { literal_blocks.next(m.literal_blocks, mut w) }
+            let some = std.num.min(left, literal_blocks.left)
+            literal_blocks.left -= some
+            left -= some
+            let place = w.place
+            put_mixed(data, at, some, first, second, m.literal_codes.group.view_of()[literal_blocks.current * 64..], literals, mut place, mut w.buf.view_of_mut(), mut w.out)
+            w.place = place
+            at += some
+        }
+        at += c.copy.to_u64()
+        if c.has_distance() {
+            if distance_blocks.left == 0 { distance_blocks.next(m.distance_blocks, mut w) }
+            distance_blocks.left -= 1
+            let (symbol, bits, extra) = m.coding.symbol(c.distance.to_u64())
+            let word = distances[m.distance_codes.group[distance_blocks.current * 4 + copy_context(c)].to_u64() * size + symbol].to_u64()
+            w.put((word & 0xffff) | (extra << (word >> 16)), (word >> 16) + bits)
+        }
+    }
+}
+
+/// Writes a code for each `size` counts, and returns their words.
+fn put_codes(counts: Vec<u32>, size: u64, mut w: brotli_encode.bits.Writer) -> Vec<u32> {
+    let words: Vec<u32> = Vec.filled(counts.len(), 0u32)
+    let from: u64 = 0
+    while from < counts.len() {
+        put_code(counts.view_of()[from..from + size], 15, mut w, mut words.slice_mut(from, from + size))
+        from += size
+    }
+    words
+}
+
+/// Writes the `len` bytes of `data` at `from`, each one with the code that `group` says for its
+/// context.
+@overflow(wrap)
+fn put_mixed(
+    data: [u8], from: u64, len: u64, first: [u8], second: [u8], group: [u32], words: [u32],
+    mut place: brotli_encode.bits.Place, mut buf: [u8], mut out: Vec<u8>,
+) {
+    let p = place
+    let one = before(data, from, 1)
+    let two = before(data, from, 2)
+    for byte in data[from..from + len] {
+        if p.full() {
+            brotli_encode.bits.spill(buf, p.at, mut out)
+            p.at = 0
+        }
+        let context = (first[one.to_u64()] | second[two.to_u64()]).to_u64()
+        let word = words[(group[context] * 256).to_u64() + byte.to_u64()].to_u64()
+        p.put(mut buf, word & 0xffff, word >> 16)
+        two = one
+        one = byte
+    }
+    place = p
+}

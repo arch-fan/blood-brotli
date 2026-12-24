@@ -1,0 +1,170 @@
+/// Prefix codes, the way deflate and brotli number them.
+namespace brotli_encode.prefix
+
+/// The most symbols an alphabet has.
+pub const MOST: u64 = 704
+
+/// Low bits of a leaf, with its symbol; the rest is its count.
+const SYMBOL_BITS: u64 = 16
+
+/// Sets `out` to the code lengths that make a short message, none over `limit`: the shortest one
+/// if the limit doesn't matter. Absent symbols get 0, and a symbol alone gets 1. Returns how many
+/// symbols there are.
+@overflow(wrap)
+pub fn lengths(counts: [u32], limit: u64, mut out: [u8]) -> u64 {
+    // The leaves, lightest first.
+    let leaves = [0u64; 1024]
+    let n: u64 = 0
+    let all: u64 = 0
+    let size = std.num.min(counts.len(), out.len())
+    let i: u64 = 0
+    while i < size {
+        // Most of them often are 0.
+        if i + 8 <= size && (std.simd.u32x8.load_slice(counts, i) == std.simd.u32x8.splat(0)).bitmask() == 255 {
+            std.bytes.store_u64_le_slice(mut out, i, 0)
+            i += 8
+            continue
+        }
+        let end = std.num.min(i + 8, size)
+        while i < end {
+            out[i] = 0
+            // Written anyway, and it stays only if there is one.
+            leaves[n & 1023] = (counts[i].to_u64() << SYMBOL_BITS) | i
+            all |= counts[i].to_u64()
+            n += if counts[i] > 0 { 1 } else { 0 }
+            i += 1
+        }
+    }
+    if n == 1 { out[leaves[0] & 0xffff] = 1 }
+    if n < 2 { return n }
+    if n <= 24 { insertion_sort(mut leaves, n) } else { radix_sort(mut leaves, n, 64 - all.leading_zeros()) }
+    // The nodes in the order they are made, which is that of their weights. Each one takes the
+    // place of its weight with its parent once it has one, and that with its depth at the end.
+    let nodes = [0u64; 704]
+    let leaf: u64 = 0
+    let node: u64 = 0
+    for next in 0..n - 1 {
+        let weight: u64 = 0
+        for _ in 0..2u64 {
+            if node == next || (leaf < n && leaves[leaf] >> SYMBOL_BITS <= nodes[node]) {
+                weight += leaves[leaf] >> SYMBOL_BITS
+                leaf += 1
+            } else {
+                weight += nodes[node]
+                nodes[node] = next
+                node += 1
+            }
+        }
+        nodes[next] = weight
+    }
+    // From the root down, each node turns a leaf into two that are one deeper. Where that would
+    // go over the limit, the deepest leaf that can be turned is, instead.
+    let deep = [0u32; 17]
+    deep[1] = 2
+    nodes[n - 2] = 0
+    let k = n - 2
+    while k > 0 {
+        k -= 1
+        let depth = nodes[nodes[k]] + 1
+        nodes[k] = depth
+        if depth >= limit {
+            depth = limit - 1
+            while deep[depth] == 0 { depth -= 1 }
+        }
+        deep[depth] -= 1
+        deep[depth + 1] += 2
+    }
+    // The lightest leaves are the deepest ones.
+    let i: u64 = 0
+    let depth = limit
+    while depth > 0 {
+        for _ in 0..deep[depth] {
+            out[leaves[i] & 0xffff] = depth.to_u8()
+            i += 1
+        }
+        depth -= 1
+    }
+    n
+}
+
+@overflow(wrap)
+fn insertion_sort(mut xs: [u64], n: u64) {
+    for i in 1..n {
+        let x = xs[i]
+        let k = i
+        while k > 0 && xs[k - 1] > x {
+            xs[k] = xs[k - 1]
+            k -= 1
+        }
+        xs[k] = x
+    }
+}
+
+/// Sorts by counts of up to `bits` bits. Leaves with the same one stay in order.
+@overflow(wrap)
+fn radix_sort(mut xs: [u64], n: u64, bits: u64) {
+    let other = [0u64; 704]
+    let shift = SYMBOL_BITS
+    while shift < SYMBOL_BITS + bits {
+        let starts = [0u32; 256]
+        for i in 0..n { starts[(xs[i] >> shift) & 255] += 1 }
+        let sum: u32 = 0
+        for s in mut starts {
+            let here = s
+            s = sum
+            sum += here
+        }
+        for i in 0..n {
+            let x = xs[i]
+            let digit = (x >> shift) & 255
+            other[starts[digit].to_u64()] = x
+            starts[digit] += 1
+        }
+        for i in 0..n { xs[i] = other[i] }
+        shift += 8
+    }
+}
+
+/// How far up a word of [[words]] has its length.
+pub const LENGTH_SHIFT: u64 = 16
+
+/// Sets `out` to the canonical codes for `lengths`, each one with its length [[LENGTH_SHIFT]] bits
+/// up. The bits are reversed: the first one goes lowest.
+@overflow(wrap)
+pub fn words(lengths: [u8], mut out: [u32]) {
+    let used = [0u32; 16]
+    let size = std.num.min(lengths.len(), out.len())
+    let i: u64 = 0
+    while i < size {
+        if i + 8 <= size && std.bytes.load_u64_le(lengths, i) == 0 {
+            i += 8
+            continue
+        }
+        used[(lengths[i] & 15).to_u64()] += 1
+        i += 1
+    }
+    used[0] = 0
+    let next = [0u32; 16]
+    for bits in 1..16u64 { next[bits] = (next[bits - 1] + used[bits - 1]) << 1 }
+    i = 0
+    while i < size {
+        if i + 8 <= size && std.bytes.load_u64_le(lengths, i) == 0 {
+            std.simd.u32x8.store_slice(std.simd.u32x8.splat(0), mut out, i)
+            i += 8
+            continue
+        }
+        let len = (lengths[i] & 15).to_u64()
+        let code = next[len]
+        next[len] = code + if len > 0 { 1 } else { 0 }
+        out[i] = (code.reverse_bits() >> ((32 - len) & 31).to_u32()) | (len << LENGTH_SHIFT).to_u32()
+        i += 1
+    }
+}
+
+/// What a message with these counts takes in code words, without the code itself.
+@overflow(wrap)
+pub fn size(counts: [u32], lengths: [u8]) -> u64 {
+    let bits: u64 = 0
+    for i in 0..counts.len() { bits += counts[i].to_u64() * lengths[i].to_u64() }
+    bits
+}

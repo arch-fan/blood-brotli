@@ -1,0 +1,261 @@
+/// `conformance [-j N] [-x] [--list] [TEXT]...` runs the cases whose `group/name` has one of the
+/// texts, or all of them, and says how many pass in each group. It exits with 1 if any fails.
+///
+/// The cases run in other processes of this same program, at most N at once, so one that traps or
+/// never ends takes no other with it.
+namespace conformance
+
+const WORK_DIR: str = "target/conformance"
+
+priv struct Args {
+    jobs: u64 = 6
+    /// Stop after the first round with failures.
+    first_failure: bool = false
+    list: bool = false
+    /// The cases of this process, if it is not the first one.
+    span: Option<Span> = .None
+    /// The name of the case of this process, if it measures memory.
+    memory: Option<str> = .None
+    texts: Vec<str> = []
+}
+
+/// The cases from `from` to before `to`, by their position in the list of the chosen ones.
+@derive(Copy)
+priv struct Span { from: u64, to: u64, cost: u64 }
+
+priv enum Verdict {
+    /// It never ran.
+    Pending
+    /// In how many milliseconds.
+    Pass(u64)
+    /// Google's own test does nothing.
+    Skipped
+    /// A failure of the decoder that we know of.
+    Known(str)
+    Fail(str)
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try { run(parse_args(std.os.args())?)? } catch {
+            Failed { why } => {
+                std.sys.Stdio.eprintln("conformance: $why")
+                2
+            }
+        }
+    }
+}
+
+priv fn parse_args(words: Vec<str>) -> Args fails { Failed } {
+    let args = Args {}
+    let i: u64 = 0
+    while i < words.len() {
+        let word = words[i]
+        if word == "-j" {
+            args.jobs = parse_number(words, i + 1)?
+            i += 1
+        } else if word == "--worker" {
+            args.span = .Some(Span { from: parse_number(words, i + 1)?, to: parse_number(words, i + 2)?, cost: 0 })
+            i += 2
+        } else if word == "--memory" {
+            args.memory = words.get_cloned(i + 1)
+            i += 1
+        } else if word == "-x" { args.first_failure = true } else if word == "--list" { args.list = true } else if word.starts_with("-") {
+            fail Failed { why: "usage: conformance [-j N] [-x] [--list] [TEXT]..." }
+        } else { args.texts.push(word.clone()) }
+        i += 1
+    }
+    args
+}
+
+priv fn parse_number(words: Vec<str>, at: u64) -> u64 fails { Failed } {
+    let word = words.get_cloned(at) ?? ""
+    std.num.parse_u64(word) catch { _ => fail Failed { why: "`$word` is not a number" } }
+}
+
+priv fn run(args: Args) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Failed } {
+    let cases: Vec<Case> = []
+    if args.memory is .Some(name) && args.span is .Some(span) {
+        // Without the other cases, because the memory that they leave free would hide a leak.
+        add_memory(mut cases)
+        for c in cases { if c.name == name { run_case_at(mut Lab.new("$WORK_DIR/${span.from}"), c, span.from)? } }
+        return 0
+    }
+    for c in all_cases()? { if is_chosen(c, args.texts) { cases.push(c.clone()) } }
+    if args.span is .Some(span) {
+        run_cases(cases, span)?
+        return 0
+    }
+    if args.list {
+        for c in cases { say("${c.group}/${c.name}")? }
+        return 0
+    }
+    if cases.len() == 0 { fail Failed { why: "no case has that name" } }
+    std.sys.Fs.make_dir_all(WORK_DIR) catch { e => fail Failed { why: "$e" } }
+    let verdicts: Vec<Verdict> = []
+    for _ in cases { verdicts.push(.Pending) }
+    let spans = share_out(cases, args.jobs)
+    while spans.len() > 0 { spans = run_round(args, cases, spans, mut verdicts)? }
+    report(cases, verdicts)?
+}
+
+priv fn is_chosen(c: Case, texts: Vec<str>) -> bool {
+    if texts.len() == 0 { return true }
+    let name = "${c.group}/${c.name}"
+    for text in texts { if name.contains(text) { return true } }
+    false
+}
+
+priv fn say(line: str) needs { std.sys.Stdio } fails { Failed } {
+    std.sys.Stdio.write_out("$line\n") catch { e => fail Failed { why: "$e" } }
+}
+
+/// Splits the cases in runs that cost about the same, the longest first. Each one that measures
+/// memory gets a process that has used none before.
+priv fn share_out(cases: Vec<Case>, jobs: u64) -> Vec<Span> {
+    let total: u64 = 0
+    for c in cases { total += c.cost }
+    let share = total / (jobs * 12) + 1
+    let out: Vec<Span> = []
+    let span = Span { from: 0, to: 0, cost: 0 }
+    for i in 0..cases.len() {
+        span = Span { from: span.from, to: i + 1, cost: span.cost + cases[i].cost }
+        let last = i + 1 == cases.len() || cases[i].job is .Memory { .. } || cases[i + 1].job is .Memory { .. }
+        if last || span.cost >= share {
+            out.push(span)
+            span = Span { from: i + 1, to: i + 1, cost: 0 }
+        }
+    }
+    out.sort_by { a, b => b.cost.cmp(a.cost) }
+    out
+}
+
+/// Runs `spans`, and returns what is left of those that did not get to their end.
+priv fn run_round(args: Args, cases: Vec<Case>, spans: Vec<Span>, mut verdicts: Vec<Verdict>) -> Vec<Span> needs { std.sys.Process } fails { Failed } {
+    let program = std.sys.Process.self_path() catch { e => fail Failed { why: "$e" } }
+    let cmds: Vec<std.sys.Command> = []
+    for span in spans {
+        let cmd = std.sys.command(program)
+        cmd.args = args.texts.clone()
+        let first = cases[span.from]
+        if first.job is .Memory { .. } {
+            // glibc may hold on to memory that it is given back, more of it as time goes by, which looks
+            // like a leak. This way it returns every buffer over 128 KiB to the system.
+            cmd = std.sys.command("env")
+            cmd.args = ["GLIBC_TUNABLES=glibc.malloc.mmap_threshold=131072", program.clone(), "--memory", first.name.clone()]
+        }
+        for word in ["--worker", "${span.from}", "${span.to}"] { cmd.args.push(word.clone()) }
+        // Many times what it should take, but some end for a case that never does.
+        cmd.timeout_ns = 120_000_000_000 + span.cost * 20_000
+        cmds.push(move cmd)
+    }
+    let left: Vec<Span> = []
+    let outputs = std.sys.run_batch(cmds, args.jobs) catch { e => fail Failed { why: "$e" } }
+    let failed = false
+    for i in 0..spans.len() {
+        let running: Option<u64> = .None
+        for line in outputs[i].stdout.lines() {
+            let words = line.split(" ")
+            if words.len() < 2 { continue }
+            let at = std.num.parse_u64(words[1]) ?? std.u64.MAX
+            if at >= verdicts.len() { continue }
+            let rest = line[words[0].len() + words[1].len() + 1..].trim()
+            running = if words[0] == "run" { .Some(at) } else { .None }
+            match words[0] {
+                "pass" => verdicts[at] = .Pass(std.num.parse_u64(rest) ?? 0)
+                "skipped" => verdicts[at] = .Skipped
+                "known" => verdicts[at] = .Known(rest)
+                "fail" => {
+                    verdicts[at] = .Fail(rest)
+                    failed = true
+                }
+                _ => {}
+            }
+        }
+        if running is .Some(at) {
+            let out = outputs[i]
+            verdicts[at] = .Fail(if out.timed_out { "does not end" } else { "the process died: ${first_line(out.stderr)}" })
+            failed = true
+            if at + 1 < spans[i].to { left.push(Span { from: at + 1, to: spans[i].to, cost: spans[i].cost }) }
+        } else if !(outputs[i].status is .Code { code: 0 }) {
+            fail Failed { why: "a process died before its cases: ${outputs[i].stderr.trim()}" }
+        }
+    }
+    if failed && args.first_failure { return [] }
+    left
+}
+
+priv fn first_line(text: str) -> str {
+    for line in text.lines() { if line.trim() != "" { return line.trim() } }
+    "without a word"
+}
+
+/// Runs the cases of `span`, and writes a line before and after each one.
+priv fn run_cases(cases: Vec<Case>, span: Span) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Failed } {
+    let lab = Lab.new("$WORK_DIR/${span.from}")
+    for i in span.from..std.num.min(span.to, cases.len()) { run_case_at(mut lab, cases[i], i)? }
+    for suffix in ["br", "dict"] { remove_file("$WORK_DIR/${span.from}.$suffix")? }
+}
+
+/// Runs a case, and writes a line with its position before and after.
+priv fn run_case_at(mut lab: Lab, c: Case, i: u64) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Failed } {
+    say("run $i")?
+    if c.job is .Synth(synth) && synth.skipped {
+        say("skipped $i")?
+        return
+    }
+    let start = std.perf.now_ns()
+    let result = try run_case(mut lab, c)
+    let ms = (std.perf.now_ns() - start) / 1_000_000
+    match result {
+        .Ok(_) => if is_known_failure(c) { say("fail $i passes, so it is not a known failure now")? } else { say("pass $i $ms")? }
+        .Err(e) => {
+            let why = e.why.replace("\n", " ")
+            if is_known_failure(c) { say("known $i $why")? } else { say("fail $i $why")? }
+        }
+    }
+}
+
+priv fn report(cases: Vec<Case>, verdicts: Vec<Verdict>) -> u8 needs { std.sys.Stdio } fails { Failed } {
+    let groups: Vec<str> = []
+    for c in cases { if !groups.contains(c.group) { groups.push(c.group.clone()) } }
+    let all_pass = true
+    for i in 0..cases.len() {
+        let c = cases[i]
+        match verdicts[i] {
+            .Fail(why) => say("FAIL  ${c.group}/${c.name}: $why")?
+            .Known(why) => say("known ${c.group}/${c.name}: $why")?
+            .Skipped => say("skip  ${c.group}/${c.name}: Google's test does nothing")?
+            .Pass(_) | .Pending => {}
+        }
+    }
+    for group in groups {
+        let (pass, total, known, skipped, pending, work) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64)
+        for i in 0..cases.len() {
+            if cases[i].group != group { continue }
+            total += 1
+            match verdicts[i] {
+                .Pass(ms) => {
+                    pass += 1
+                    work += ms
+                }
+                .Known(_) => known += 1
+                .Skipped => skipped += 1
+                .Pending => pending += 1
+                .Fail(_) => {}
+            }
+        }
+        if pass + known + skipped < total { all_pass = false }
+        let line = "${pad(group, 18)} $pass of $total pass"
+        for (n, what) in [(known, "known failures"), (skipped, "skipped by Google"), (pending, "not run")] { if n > 0 { line.push(", $n $what") } }
+        line.push(" (${work / 1000} s)")
+        say(line)?
+    }
+    if all_pass { 0 } else { 1 }
+}
+
+priv fn pad(text: str, width: u64) -> str {
+    let out = text.clone()
+    while out.len() < width { out.push(" ") }
+    out
+}

@@ -1,0 +1,77 @@
+/// Files, with paths in Google's repository, and the inputs that come from them or are made.
+namespace conformance
+
+priv fn read_file(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Failed } {
+    std.sys.Fs.read("$GOOGLE/$path") catch { e => fail Failed { why: "$e: run `mise run google`" } }
+}
+
+priv fn file_size(path: str) -> u64 needs { std.sys.Fs } fails { Failed } {
+    let st = std.sys.Fs.stat("$GOOGLE/$path") catch { e => fail Failed { why: "$e: run `mise run google`" } }
+    st.len
+}
+
+priv fn list_files(path: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } fails { Failed } {
+    std.sys.Fs.list("$GOOGLE/$path") catch { e => fail Failed { why: "$e: run `mise run google`" } }
+}
+
+/// Writes a file that only another process of the suite will read, so without `Fs.write`, which
+/// waits for the disk. For the same reason it removes the old one: writing over it makes some file
+/// systems (btrfs, ext4) wait too.
+priv fn write_file(path: str, data: [u8]) needs { std.sys.Fs } fails { Failed } {
+    remove_file(path)?
+    try {
+        let fd = std.sys.Fs.open(path, .CreateNew)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, data)?
+    } catch { e => fail Failed { why: "$e" } }
+}
+
+priv fn remove_file(path: str) needs { std.sys.Fs } fails { Failed } {
+    try { if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? } } catch { e => fail Failed { why: "$e" } }
+}
+
+priv fn to_text(move data: Vec<u8>) -> str fails { Failed } {
+    std.text.from_utf8(data) catch { _ => fail Failed { why: "a source file that is not UTF-8" } }
+}
+
+/// One of the zips of java/org/brotli/integration.
+priv fn open_zip(name: str) -> zip.Archive needs { std.sys.Fs } fails { Failed } {
+    let data = read_file("java/org/brotli/integration/$name.zip")?
+    zip.Archive.from_bytes(data) catch { e => fail Failed { why: "$name.zip: $e" } }
+}
+
+priv fn unzip(archive: zip.Archive, index: u64) -> Vec<u8> fails { Failed } {
+    archive.bytes_at(index, zip.Options.default()) catch { e => fail Failed { why: "zip: $e" } }
+}
+
+priv fn load_input(mut lab: Lab, input: Input) -> Vec<u8> needs { std.sys.Fs } fails { Failed } {
+    let out: Vec<u8> = []
+    match input {
+        .File(path) => return read_file(path)?
+        .Corpus(path) => {
+            if lab.corpus.is_none() { lab.corpus = .Some(open_zip("test_corpus")?) }
+            let .Some(archive) = lab.corpus else { fail Failed { why: "no corpus" } }
+            let index = archive.find(path) ?? std.u64.MAX
+            return unzip(archive, index)?
+        }
+        .Repeat { text, times } => for _ in 0..times { out.push_bytes(text) }
+        .Noise(len) => return std.rand.stream_bytes(len, len)
+        .BitCounts(len) => for i in 0..len { out.push(i.popcount().to_u8()) }
+        .Quadratic(len) => for i in 0..len { out.push((i * 7 + i * i * 5).to_u8()) }
+        .Mixed { len, window_log } => return mixed_bytes(len, window_log)
+        .Lengths => push_lengths(mut out)
+        .Twice { distance } => {
+            // Literals between them that do not repeat but take fewer than 8 bits, not to end stored.
+            let rng = std.rand.seeded(distance)
+            push_noise(mut out, distance, 20, mut rng)
+            push_copy(mut out, 200, distance)
+            push_noise(mut out, 50, 20, mut rng)
+        }
+        .LargestDict => return std.rand.stream_bytes(24, 50_331_660)
+        .FarCopy => {
+            out = Vec.filled(1 << 24, 0u8)
+            out.push_bytes(load_input(mut lab, .LargestDict)?.view_of()[..3000])
+        }
+    }
+    out
+}

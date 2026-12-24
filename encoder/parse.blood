@@ -1,0 +1,604 @@
+/// Chooses the commands for the slowest levels: the cheapest path through a stretch of data,
+/// given what each symbol costs (as in the Zopfli-like search of the Brotli Authors' encoder;
+/// see LICENSE.brotli).
+namespace brotli_encode.core
+
+/// Costs are in 1/256 of a bit.
+const BIT: u32 = 256
+const NEVER: u32 = 0xffff_ffff
+
+/// How many positions a path goes through at once: what it takes to remember them fits in the cache.
+const CHUNK: u64 = 1 << 15
+
+/// The copies possible at each position from `from` on.
+struct Copies {
+    from: u64
+    /// How many there are at each position,
+    counts: Vec<u8>
+    /// and before each [[CHUNK]] positions.
+    before: Vec<u32>
+    /// Each one in [[COPY_BYTES]]: its distance, its length << 26 and, for words, the word's length
+    /// << 43, or 0 for earlier text.
+    list: Vec<u8>
+    // Those of a position, before they are in the list. There is room: they are one for each length up
+    // to the longest word's, and one for each position compared.
+    bytes: [u8; 1024]
+}
+
+const COPY_BYTES: u64 = 6
+/// Longer copies count as this long, which is more than a path goes through at once.
+const COPY_MOST: u64 = (1 << 17) - 1
+
+/// Room for the copies of `n` positions.
+fn Copies.new(n: u64) -> Copies {
+    Copies { from: 0, counts: Vec.with_capacity(n), before: [], list: Vec.with_capacity(n * 12 * COPY_BYTES + 2), bytes: [0u8; 1024] }
+}
+
+/// The length of copy `k`, its distance, and the length of its word.
+@inline(always)
+@overflow(wrap)
+fn copy_in(list: [u8], k: u64) -> (u64, u64, u64) {
+    let packed = std.bytes.load_u64_le(list, k * COPY_BYTES)
+    ((packed >> 26) & COPY_MOST, packed & 0x3ff_ffff, (packed >> 43) & 31)
+}
+
+/// Adds the copies of a position, each one as word length << 58 | length << 32 | distance.
+@overflow(wrap)
+fn Copies.add(mut c: Copies, some: Vec<u64>) {
+    let n: u64 = 0
+    for found in some {
+        let len = std.num.min((found >> 32) & 0x3ff_ffff, COPY_MOST)
+        std.bytes.store_u64_le_slice(mut c.bytes, n, (found & 0x3ff_ffff) | (len << 26) | ((found >> 58) << 43))
+        n += COPY_BYTES
+    }
+    c.list.push_bytes(c.bytes[0..n])
+    c.counts.push(some.len().to_u8())
+}
+
+/// How many copies there are at the `n` positions from the `i`th on.
+@overflow(wrap)
+fn Copies.count(c: Copies, i: u64, n: u64) -> u64 {
+    let sum: u64 = 0
+    for k in c.counts.view_of()[i..i + n] { sum += k.to_u64() }
+    sum
+}
+/// Collects the copies for `data[from..to]`: earlier text first, then the caller's dictionary,
+/// then words.
+@overflow(wrap)
+fn Copies.collect(
+    mut c: Copies, mut tree: brotli_encode.matches.Tree, mut shelf: Shelf, shared: Shared, data: [u8], from: u64, to: u64, whole: bool, how: Level, reach: u64, lost: u64,
+) {
+    c.from = from
+    c.counts.clear()
+    c.before.clear()
+    c.list.clear()
+    // Those of a position.
+    let some: Vec<u64> = []
+    let words = Words.new()
+    let quick = how.rounds == 1
+    if !quick { tree.catch_up(data, from) }
+    let at = from
+    while at < to {
+        if (at - from) % CHUNK == 0 { c.before.push((c.list.len() / COPY_BYTES).to_u32()) }
+        some.clear()
+        if quick { shelf.find(data, at, to, reach, mut some) } else { tree.find(data, at, to, whole, mut some) }
+        let best: u64 = if some.is_empty() { 0 } else { some[some.len() - 1] >> 32 }
+        let near = std.num.min(at, reach)
+        if !shared.bytes.is_empty() {
+            let found = shared.index.find(shared.bytes, data, at, to, how.depth, best)
+            if found > 0 && near + (found & 0xffff_ffff) <= FARTHEST {
+                some.push(found + near)
+                best = found >> 32
+            }
+        }
+        if best >= how.long_copy {
+            some = [some[some.len() - 1]]
+            c.add(some)
+            // Up to the next chunk, which has to know it too.
+            best = std.num.min(best, CHUNK - (at - from) % CHUNK)
+            for skipped in at + 1..at + best {
+                if quick { shelf.skip(data, skipped) } else { tree.skip(data, skipped, whole) }
+                c.counts.push(0)
+            }
+            at += best
+            continue
+        }
+        let base = std.num.min(at + lost, reach) + shared.bytes.len() + 1
+        if best < LONGEST_WORD && base + (1 << 18) <= FARTHEST {
+            let longest = words.find(data[at..std.num.min(to, at + LONGEST_WORD)], best)
+            for len in std.num.max(best + 1, 4)..longest + 1 {
+                let packed = words.best[len].to_u64()
+                if packed == NO_WORD { continue }
+                words.best[len] = NO_WORD
+                some.push(((packed & 31) << 58) | (len << 32) | (base + (packed >> 5)))
+            }
+        }
+        c.add(some)
+        at += 1
+    }
+    // [[copy_in]] reads this much after the last one.
+    c.list.push_bytes([0, 0])
+}
+
+/// The copy to take at position `i` when nothing is known of the costs: points << 40 | the length,
+/// and its distance. The length is 0 if there is none that is worth it. `first` is how many copies there
+/// are before that position.
+@inline(always)
+@overflow(wrap)
+fn Copies.best_at(c: Copies, i: u64, first: u64, data: [u8], to: u64, recent: [u32; 4]) -> (u64, u64, u64) {
+    let at = c.from + i
+    let (points, len, distance) = (LEAST_WORTH, 0u64, 0u64)
+    for k in first..first + c.counts[i].to_u64() {
+        let (length, far, _) = copy_in(c.list, k)
+        let better = worth_of(length, far)
+        if better > points {
+            points = better
+            len = length
+            distance = far
+        }
+    }
+    for k in 0..4u64 {
+        let far = recent[k].to_u64()
+        if far > at || at + 4 > to || std.bytes.load_u32_le(data, at - far) != std.bytes.load_u32_le(data, at) { continue }
+        let length = brotli_encode.matches.common(data, at - far, at, to - at)
+        let better = length * 110 + 1965 - NEAR_LOSES[k].to_u64()
+        if better > points {
+            points = better
+            len = length
+            distance = far
+        }
+    }
+    (points, len, distance)
+}
+
+/// Commands for `data[from..to]` with the best copy at each position, or at one of the next few,
+/// to know about how often each symbol comes.
+@overflow(wrap)
+fn Copies.guess(c: Copies, data: [u8], from: u64, to: u64, before: [u32; 4]) -> Vec<Command> {
+    let recent = before
+    let out: Vec<Command> = []
+    let start = from
+    let at = from
+    let first = c.before[(from - c.from) / CHUNK].to_u64()
+    while at < to {
+        let (points, len, distance) = c.best_at(at - c.from, first, data, to, recent)
+        if len == 0 {
+            first += c.counts[at - c.from].to_u64()
+            at += 1
+            continue
+        }
+        while at + 1 < to {
+            let next = first + c.counts[at - c.from].to_u64()
+            let (more, later, far) = c.best_at(at + 1 - c.from, next, data, to, recent)
+            if later == 0 || more < points + WAIT_WORTH[1].to_u64() { break }
+            at += 1
+            first = next
+            points = more
+            len = later
+            distance = far
+        }
+        len = std.num.min(len, to - at)
+        let code = distance + 15
+        for k in 0..4u64 { if recent[3 - k].to_u64() == distance { code = 3 - k } }
+        if code > 0 { recent = [distance.to_u32(), recent[0], recent[1], recent[2]] }
+        out.push(Command.new(at - start, len, 0, code))
+        first += c.count(at - c.from, len)
+        at += len
+        start = at
+    }
+    if start < to { out.push(Command.rest(to - start)) }
+    out
+}
+
+/// What the symbols cost. Commands and distances have a row of costs per block type, and
+/// distances one per context as well.
+struct Costs {
+    /// The position that they start from.
+    from: u64
+    /// What the literals before each position cost, all together.
+    literals: Vec<u32>
+    commands: Vec<u32>
+    distances: Vec<u32>
+    coding: Distances
+    /// The command and distance block types from each position on.
+    command_types: Vec<(u32, u32)>
+    distance_types: Vec<(u32, u32)>
+}
+
+/// The command that ends at a position in the cheapest known path to it.
+@derive(Copy)
+struct Node {
+    /// Literals, and << 26 the length of the dictionary's word or 0.
+    insert: u32
+    copy: u32
+    /// As in Command.
+    code: u32
+    distance: u32
+}
+
+/// How many bytes the command stands for.
+@inline
+@overflow(wrap)
+fn Node.length(n: Node) -> u64 { ((n.insert & 0x3ff_ffff) + n.copy).to_u64() }
+
+/// A position where a command may start.
+@derive(Copy)
+struct Start {
+    at: u32
+    /// What getting there costs, less what literals up to there would.
+    cost: i64
+    recent: [u32; 4]
+}
+
+/// The cost at position `i`, with the extra bits that say how many literals there are since.
+@inline
+@overflow(wrap)
+fn Start.from_now(s: Start, i: u64) -> i64 {
+    s.cost + INSERT_EXTRA[insert_code(i - s.at.to_u64())].to_i64() * BIT.to_i64()
+}
+
+const STARTS: u64 = 5
+/// How much more than literals a path may cost and still go on: a distance that is worth it later
+/// may take this many bits to write for the first time.
+const SLACK: u32 = 20 * BIT
+
+struct Path {
+    /// What the cheapest known path to each position costs.
+    costs: Vec<u32>
+    nodes: Vec<Node>
+    // The node with the last command up to each position that set a new distance.
+    changed: Vec<u32>
+    // The best places to start a command, the best one first.
+    starts: [Start; 8]
+    count: u64
+    // How long the copies from the recent distances of each start are, and the longest.
+    same: [u64; 128]
+    longest: [u64; 8]
+    codes: [u64; 8]
+}
+
+/// Reaches position `i`, which takes no more changes.
+@overflow(wrap)
+fn Path.reach(mut p: Path, i: u64, literals: u32, recent: [u32; 4]) {
+    let price = p.costs[i]
+    if price > literals + SLACK { return }
+    let node = p.nodes[i]
+    if i > 0 {
+        let sets = node.code != 0 && node.insert >> 26 == 0
+        p.changed[i] = if sets { i.to_u32() } else { p.changed[i - node.length()] }
+    }
+    let start = Start { at: i.to_u32(), cost: price.to_i64() - literals.to_i64(), recent: [0u32; 4] }
+    if p.count == STARTS && p.starts[STARTS - 1].from_now(i) < start.cost { return }
+    let from = p.changed[i].to_u64()
+    let known: u64 = 0
+    while known < 4 && from > 0 {
+        start.recent[known] = p.nodes[from].distance
+        known += 1
+        from = p.changed[from - p.nodes[from].length()].to_u64()
+    }
+    for k in known..4 { start.recent[k] = recent[k - known] }
+    // Of those with the same distances, only the best one is worth trying.
+    let slot = p.count
+    for k in 0..p.count {
+        if !same_distances(p.starts[k].recent, start.recent) { continue }
+        if p.starts[k].from_now(i) < start.cost { return }
+        slot = k
+        break
+    }
+    if slot == p.count {
+        if slot == STARTS { slot -= 1 } else { p.count += 1 }
+    }
+    while slot > 0 && p.starts[slot - 1].from_now(i) >= start.cost {
+        p.starts[slot] = p.starts[slot - 1]
+        slot -= 1
+    }
+    p.starts[slot] = start
+}
+
+/// For up to `n` positions.
+fn Path.new(n: u64) -> Path {
+    Path {
+        costs: Vec.filled(n + 1, NEVER)
+        nodes: Vec.filled(n + 1, Node { insert: 0, copy: 0, code: 0, distance: 0 })
+        changed: Vec.filled(n + 1, 0u32)
+        starts: [Start { at: 0, cost: 0, recent: [0u32; 4] }; 8]
+        count: 0
+        same: [0u64; 128]
+        longest: [0u64; 8]
+        codes: [0u64; 8]
+    }
+}
+
+@inline
+@overflow(wrap)
+fn row_at(rows: Vec<(u32, u32)>, mut cursor: u64, i: u64) -> u64 {
+    while cursor + 1 < rows.len() && rows[cursor + 1].0 <= i { cursor += 1 }
+    rows[cursor].1.to_u64()
+}
+
+/// Where the chunk that starts at `from` ends.
+fn chunk_end(from: u64, to: u64) -> u64 { if to - from <= CHUNK + CHUNK / 4 { to } else { from + CHUNK } }
+
+/// Appends the cheapest commands for `data[from..to]`. `recent` holds the last distances before it,
+/// and is updated.
+fn Path.parse(
+    mut p: Path, data: [u8], shared: Shared, from: u64, to: u64, reach: u64, how: Level, starts: u64, copies: Copies, costs: Costs, mut recent: [u32; 4],
+    mut out: Vec<Command>,
+) {
+    let at = from
+    while at < to {
+        let end = chunk_end(at, to)
+        let commands = p.parse_chunk(data, shared, at, end, reach, how, starts, copies, costs, recent)
+        append_commands(mut out, commands)
+        follow(commands, mut recent)
+        at = end
+    }
+}
+
+/// Appends commands that go on right where the last ones end.
+@overflow(wrap)
+fn append_commands(mut out: Vec<Command>, more: Vec<Command>) {
+    let from: u64 = 0
+    if !out.is_empty() && !more.is_empty() {
+        let last = out[out.len() - 1]
+        let next = more[0]
+        if last.copy == 0 {
+            out[out.len() - 1] = Command.new((last.insert + next.insert).to_u64(), next.copy.to_u64(), next.word.to_u64(), next.distance.to_u64())
+            from = 1
+        } else if next.insert == 0 && next.copy > 0 && next.distance == 0 && next.word == 0 && last.word == 0 {
+            out[out.len() - 1] = Command.new(last.insert.to_u64(), (last.copy + next.copy).to_u64(), 0, last.distance.to_u64())
+            from = 1
+        }
+    }
+    for c in more.view_of()[from..] { out.push(c) }
+}
+
+/// The cheapest commands for `data[from..to]`. `recent` holds the last distances before it.
+@overflow(wrap)
+fn Path.parse_chunk(
+    mut p: Path, data: [u8], shared: Shared, from: u64, to: u64, reach: u64, how: Level, starts: u64, copies: Copies, costs: Costs, recent: [u32; 4],
+) -> Vec<Command> {
+    let n = to - from
+    for c in mut p.costs { c = NEVER }
+    p.costs[0] = 0
+    p.changed[0] = 0
+    p.nodes[0] = Node { insert: 0, copy: 0, code: 0, distance: 0 }
+    p.count = 0
+    let literals = costs.literals.view_of()[from - costs.from..]
+    let counts = copies.counts.view_of()[from - copies.from..]
+    let pairs: Vec<u32> = []
+    for t in 0..costs.commands.len() / COMMANDS { pair_costs(costs.commands.view_of()[t * COMMANDS..(t + 1) * COMMANDS], mut pairs) }
+    let cheapest = NEVER
+    for c in costs.commands { cheapest = std.num.min(cheapest, c) }
+    let command_cursor: u64 = 0
+    let distance_cursor: u64 = 0
+    let first = copies.before[(from - copies.from) / CHUNK].to_u64()
+    let i: u64 = 0
+    while i < n {
+        p.reach(i, literals[i] - literals[0], recent)
+        let last = first + counts[i].to_u64()
+        let row = row_at(costs.command_types, mut command_cursor, from - costs.from + i) * 1152
+        let far_row = row_at(costs.distance_types, mut distance_cursor, from - costs.from + i) * 4 * costs.coding.size()
+        let len = if last > first { copy_in(copies.list, last - 1).0 } else { 0 }
+        let long = len >= how.long_copy
+        len = std.num.min(len, n - i)
+        step(data, shared, from, i, n, reach, how, starts, copies.list, if long { last - 1 } else { first }, last, costs, literals[i] - literals[0], pairs.view_of()[row..row + 1152], far_row, cheapest, mut p)
+        i += 1
+        if long {
+            for inside in i..i + len - 1 { p.reach(inside, literals[inside] - literals[0], recent) }
+            // Those inside may have copies too, from the next chunk on.
+            last += copies.count(from - copies.from + i, len - 1)
+            i += len - 1
+        }
+        first = last
+    }
+    // The end is a command's, or literals after one.
+    let best = literals[n] - literals[0]
+    let tail: u64 = 0
+    for k in 0..n + 1 {
+        if p.costs[k] == NEVER { continue }
+        let cost = p.costs[k] + (literals[n] - literals[k])
+        if cost <= best {
+            best = cost
+            tail = k
+        }
+    }
+    let out: Vec<Command> = []
+    if tail < n { out.push(Command.rest(n - tail)) }
+    let end = tail
+    while end > 0 {
+        let node = p.nodes[end]
+        let word = node.insert >> 26
+        out.push(Command.new((node.insert & 0x3ff_ffff).to_u64(), node.copy.to_u64(), word.to_u64(), node.code.to_u64()))
+        end -= node.length()
+    }
+    out.reverse()
+    out
+}
+
+/// Offers a way to each position from `i + first` to `i + last`: `node`, with the copy that
+/// gets there, at one cost for all of them.
+@inline
+@overflow(wrap)
+fn Path.offer(mut p: Path, i: u64, first: u64, last: u64, cost: u32, node: Node) {
+    let at = i + first
+    let end = i + last + 1
+    while at + 8 <= end {
+        if (std.simd.u32x8.splat(cost) < std.simd.u32x8.load_slice(p.costs, at)).bitmask() == 0 {
+            at += 8
+            continue
+        }
+        let stop = at + 8
+        while at < stop {
+            if cost < p.costs[at] {
+                p.costs[at] = cost
+                p.nodes[at] = Node { copy: (at - i).to_u32(), ..node }
+            }
+            at += 1
+        }
+    }
+    while at < end {
+        if cost < p.costs[at] {
+            p.costs[at] = cost
+            p.nodes[at] = Node { copy: (at - i).to_u32(), ..node }
+        }
+        at += 1
+    }
+}
+
+@inline
+@overflow(wrap)
+fn same_distances(a: [u32; 4], b: [u32; 4]) -> bool { (a[0] ^ b[0]) | (a[1] ^ b[1]) | (a[2] ^ b[2]) | (a[3] ^ b[3]) == 0 }
+
+/// The codes 0 to 15, a bit for each one, whose distances have the same byte at `at` and `skip`
+/// bytes after it. All of the distances are in the data, and 8 bytes from the later byte on too.
+@inline(always)
+@overflow(wrap)
+fn near_codes(data: [u8], at: u64, skip: u64, recent: [u32; 4]) -> u64 {
+    let first = data[at].to_u64()
+    let later = data[at + skip].to_u64()
+    let codes: u64 = 0
+    for k in 0..2u64 {
+        // Each byte of these is from a distance one shorter than the byte before.
+        let back = at - recent[k].to_u64() - 3
+        let differs = (std.bytes.load_u64_le(data, back) ^ (first * 0x0101_0101_0101_0101)) | (std.bytes.load_u64_le(data, back + skip) ^ (later * 0x0101_0101_0101_0101))
+        let high = (((differs & 0x7f7f_7f7f_7f7f_7f7f) + 0x7f7f_7f7f_7f7f_7f7f) | differs) & 0x8080_8080_8080_8080
+        let equal = (((high ^ 0x8080_8080_8080_8080) >> 7) * 0x0102_0408_1020_4080) >> 56
+        // Distances under 1 are none.
+        if recent[k] < 4 { equal &= (1 << (recent[k].to_u64() + 3)) - 1 }
+        codes |= NEAR_CODES[k * 128 + (equal & 127)].to_u64()
+    }
+    for k in 2..4u64 {
+        let back = at - recent[k].to_u64()
+        if data[back].to_u64() == first && data[back + skip].to_u64() == later { codes |= 1 << k }
+    }
+    codes
+}
+
+/// For each of the last two distances, the codes for the bytes that are equal: those of the
+/// distances from 3 more to 3 less.
+const NEAR_CODES: [u16; 256] = near_code_bits()
+
+fn near_code_bits() -> [u16; 256] {
+    let out = [0u16; 256]
+    for mask in 0..128u64 {
+        for code in 0..16u64 {
+            if code == 2 || code == 3 { continue }
+            let bit = 3 - RECENT_ADDS[code]
+            if (mask >> bit.to_u64()) & 1 == 1 { out[RECENT[code].to_u64() * 128 + mask] |= 1u16 << code.to_u16() }
+        }
+    }
+    out
+}
+
+/// Tries every copy at position `i`, those from `first` to `last` in the list, after the literals from each of the best starts.
+@overflow(wrap)
+fn step(
+    data: [u8], shared: Shared, from: u64, i: u64, n: u64, reach: u64, how: Level, starts: u64, list: [u8], first: u64, last: u64, costs: Costs, literals: u32, pairs: [u32], far_row: u64,
+    cheapest: u32, mut p: Path,
+) {
+    let at = from + i
+    let most = n - i
+    let near = std.num.min(at, reach)
+    let farthest = near + shared.bytes.len()
+    let alphabet = costs.coding.size()
+    let distance = costs.distances[far_row..far_row + 4 * alphabet]
+    // No copy is worth it where the path is already cheaper than any command from here.
+    let shortest: u64 = 2
+    let extra_bits: u32 = 0
+    let next_bucket: u64 = 4
+    let next_offset: u64 = 10
+    let cheapest_base: u32 = 0
+    for k in 0..std.num.min(p.count, starts) {
+        let s = p.starts[k]
+        let base = s.cost.to_u32() + literals
+        if k == 0 { cheapest_base = base } else if base > cheapest_base + how.margin * BIT { return }
+        while shortest <= most && p.costs[i + shortest] <= base + cheapest + extra_bits {
+            shortest += 1
+            if shortest == next_offset {
+                extra_bits += BIT
+                next_offset += next_bucket
+                next_bucket *= 2
+            }
+        }
+        if shortest > most { return }
+        // How long the copies from the recent distances are: starts often have the same ones.
+        let same: u64 = 0
+        while same < k && !same_distances(s.recent, p.starts[same].recent) { same += 1 }
+        if same == k {
+            let longest: u64 = 0
+            let farther = std.num.max(std.num.max(s.recent[0], s.recent[1]), std.num.max(s.recent[2], s.recent[3])).to_u64() + 3
+            let codes: u64 = 0xffff
+            if farther <= near && at + shortest + 8 <= data.len() { codes = near_codes(data, at, shortest - 1, s.recent) }
+            p.codes[k] = codes
+            while codes != 0 {
+                let j = codes.trailing_zeros()
+                codes &= codes - 1
+                let back = s.recent[RECENT[j]].to_i64() + RECENT_ADDS[j].to_i64()
+                p.same[k * 16 + j] = 0
+                if back <= 0 || back > farthest.to_i64() { continue }
+                let far = back.to_u64()
+                if far <= near && data[at + shortest - 1] != data[at - far + shortest - 1] { continue }
+                let len = shared.common(data, at, near, far, most)
+                p.same[k * 16 + j] = len
+                longest = std.num.max(longest, len)
+            }
+            p.longest[k] = longest
+        } else {
+            for j in 0..16u64 { p.same[k * 16 + j] = p.same[same * 16 + j] }
+            p.longest[k] = p.longest[same]
+            p.codes[k] = p.codes[same]
+        }
+        let start = s.at.to_u64()
+        let insert = insert_code(i - start) * 24
+        let node = Node { insert: (i - start).to_u32(), copy: 0, code: 0, distance: 0 }
+        let done = shortest - 1
+        let longest = p.longest[k]
+        let codes = p.codes[k]
+        while done < longest {
+            let j = codes.trailing_zeros()
+            codes &= codes - 1
+            let len = p.same[k * 16 + j]
+            if len > done {
+                node.code = j.to_u32()
+                node.distance = (s.recent[RECENT[j]].to_i64() + RECENT_ADDS[j].to_i64()).to_u32()
+                let l = if len >= how.long_copy { len } else { done + 1 }
+                while l <= len {
+                    let copy = copy_code(l)
+                    let end = std.num.min(len, COPY_BASE[copy + 1].to_u64() - 1)
+                    let implied = j == 0 && insert < 8 * 24 && copy < 16
+                    let cost = base + pairs[insert + copy + if j == 0 { 576 } else { 0 }]
+                    if !implied { cost += distance[(std.num.min(l, 5) - 2) * alphabet + j] }
+                    p.offer(i, l, end, cost, node)
+                    l = end + 1
+                }
+                done = len
+            }
+        }
+        if k >= 2 { continue }
+        let l = shortest
+        for c in first..last {
+            let (len, far, word) = copy_in(list, c)
+            if len > most {
+                // The next chunk goes on with it.
+                if word > 0 { continue }
+                len = most
+            }
+            if l < len && (word > 0 || len >= how.long_copy) { l = len }
+            if l > len { continue }
+            let (symbol, extra, _) = costs.coding.symbol(far + 15)
+            let far_cost = base + extra.to_u32() * BIT
+            node.code = far.to_u32() + 15
+            node.distance = far.to_u32()
+            node.insert = (i - start).to_u32() | (word.to_u32() << 26)
+            while l <= len {
+                let written = if word > 0 { word } else { l }
+                let copy = copy_code(written)
+                let end = if word > 0 { l } else { std.num.min(len, COPY_BASE[copy + 1].to_u64() - 1) }
+                let cost = far_cost + distance[(std.num.min(written, 5) - 2) * alphabet + symbol] + pairs[insert + copy]
+                p.offer(i, l, end, cost, node)
+                l = end + 1
+            }
+        }
+    }
+}

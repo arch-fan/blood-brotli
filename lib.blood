@@ -1,0 +1,189 @@
+/// A Brotli (RFC 7932) encoder in pure Blood: no FFI and no capabilities.
+///
+/// `compress` and its variants take the whole input at once. [[Encoder]] takes it in pieces, in
+/// memory that depends on the options and not on how much goes through it.
+namespace brotli_encode
+
+/// The fastest level.
+pub const MIN_LEVEL: u8 = 0
+/// The level that compresses the most, and the default.
+pub const MAX_LEVEL: u8 = 11
+/// The smallest window: 1 KiB.
+pub const MIN_WINDOW_LOG: u64 = 10
+/// The largest window that RFC 7932 allows: 16 MiB.
+pub const MAX_WINDOW_LOG: u64 = 24
+
+/// How to compress. Every field has a default, and values out of range are refused with an
+/// [[EncodeError]], not clamped.
+@derive(Copy, Eq, Show)
+pub struct EncodeOptions {
+    /// From 0, the fastest, to 11, the smallest output.
+    pub level: u8 = 11
+    /// log2 of the window, from 10 to 24: copies reach back `2^window_log - 16` bytes. The
+    /// decoder may need that much memory. Inputs that are given whole and fit in a smaller
+    /// window declare that one.
+    pub window_log: u64 = 22
+    /// About how many bytes an [[Encoder]] will be given, or 0 if nobody knows: with few, it takes
+    /// less memory. Any number may come after all.
+    pub size_hint: u64 = 0
+}
+
+/// Why the encoder refused a call. It wrote nothing.
+@derive(Copy, Eq, Show)
+pub enum EncodeError {
+    /// `EncodeOptions.level` is over 11.
+    InvalidLevel
+    /// `EncodeOptions.window_log` is not from 10 to 24.
+    InvalidWindow
+    /// The stream already ended with [[Encoder.finish]].
+    Finished
+}
+
+/// Level 11 with a window of 4 MiB: the defaults of Google's encoder.
+pub fn EncodeOptions.standard() -> EncodeOptions { EncodeOptions {} }
+
+/// Bytes that the decoder also has, for the encoder to copy from: a raw (LZ77) dictionary, as
+/// in RFC 9841 and `brotli -D`. It is indexed once, so one `Dict` serves many streams.
+pub struct Dict {
+    priv shared: brotli_encode.core.Shared
+}
+
+/// A dictionary with a copy of `content`, which can be anything: the best is text like the one
+/// to compress, such as its previous version.
+pub fn Dict.raw_content(content: [u8]) -> Dict { Dict { shared: brotli_encode.core.Shared.new(content) } }
+
+/// The bytes of the dictionary.
+pub fn Dict.content(d: view Dict) -> [u8] from { d } { d.shared.bytes.view_of() }
+
+/// Compresses `input` with the standard options.
+pub fn compress(input: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let _ = compress_into(input, mut out)
+    out
+}
+
+/// Appends to `out` what [[compress]] returns, and returns how many bytes that is.
+pub fn compress_into(input: [u8], mut out: Vec<u8>) -> u64 {
+    encode_whole(input, no_dict(), EncodeOptions.standard(), mut out)
+}
+
+/// Compresses `input` at a level from 0 to 11, with the standard window.
+pub fn compress_level(input: [u8], level: u8) -> Vec<u8> fails { EncodeError } {
+    compress_with_options(input, EncodeOptions { level })?
+}
+
+/// Appends to `out` what [[compress_level]] returns, and returns how many bytes that is.
+pub fn compress_level_into(input: [u8], level: u8, mut out: Vec<u8>) -> u64 fails { EncodeError } {
+    compress_with_options_into(input, EncodeOptions { level }, mut out)?
+}
+
+/// Compresses `input` with `opts`.
+pub fn compress_with_options(input: [u8], opts: EncodeOptions) -> Vec<u8> fails { EncodeError } {
+    let out: Vec<u8> = []
+    let _ = compress_with_options_into(input, opts, mut out)?
+    out
+}
+
+/// Appends to `out` what [[compress_with_options]] returns, and returns how many bytes that is.
+pub fn compress_with_options_into(input: [u8], opts: EncodeOptions, mut out: Vec<u8>) -> u64 fails { EncodeError } {
+    compress_with_dict_options_into(input, no_dict(), opts, mut out)?
+}
+
+/// Compresses `input` with the standard options and copies from `dict`. Decoding takes the same
+/// dictionary.
+pub fn compress_with_dict(input: [u8], dict: Dict) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let _ = encode_whole(input, dict, EncodeOptions.standard(), mut out)
+    out
+}
+
+/// Compresses `input` with `opts` and copies from `dict`. Decoding takes the same dictionary.
+pub fn compress_with_dict_options(input: [u8], dict: Dict, opts: EncodeOptions) -> Vec<u8> fails { EncodeError } {
+    let out: Vec<u8> = []
+    let _ = compress_with_dict_options_into(input, dict, opts, mut out)?
+    out
+}
+
+/// Appends to `out` what [[compress_with_dict_options]] returns, and returns how many bytes
+/// that is.
+pub fn compress_with_dict_options_into(
+    input: [u8], dict: Dict, opts: EncodeOptions, mut out: Vec<u8>,
+) -> u64 fails { EncodeError } {
+    check_options(opts)?
+    encode_whole(input, dict, opts, mut out)
+}
+
+/// Compresses a stream in pieces.
+///
+/// `push` adds bytes, `flush` makes all of them readable and `finish` ends the stream. Each one
+/// appends to `out` whatever is ready, so the caller may empty `out` between calls. Memory
+/// depends on the level, the window and the dictionary, and never on how long the stream is.
+///
+/// ```blood
+/// let e = brotli_encode.Encoder.with_options(brotli_encode.EncodeOptions { level: 5 })?
+/// let out: Vec<u8> = []
+/// e.push("hello, ", mut out)?
+/// e.flush(mut out)?
+/// e.push("world", mut out)?
+/// e.finish(mut out)?
+/// ```
+pub struct Encoder {
+    priv dict: Dict
+    priv stream: brotli_encode.core.Stream
+    priv finished: bool
+}
+
+/// An encoder with the standard options.
+pub fn Encoder.new() -> Encoder { new_encoder(EncodeOptions.standard(), no_dict()) }
+
+/// An encoder with `opts`.
+pub fn Encoder.with_options(opts: EncodeOptions) -> Encoder fails { EncodeError } {
+    check_options(opts)?
+    new_encoder(opts, no_dict())
+}
+
+/// An encoder with `opts` that copies from `dict`, which it clones. Decoding takes the same
+/// dictionary.
+pub fn Encoder.with_dict(opts: EncodeOptions, dict: Dict) -> Encoder fails { EncodeError } {
+    check_options(opts)?
+    new_encoder(opts, dict.clone())
+}
+
+/// Adds `chunk` to the stream. What it compresses to may come out now or in a later call.
+/// Fails `Finished` after [[Encoder.finish]].
+pub fn Encoder.push(mut e: Encoder, chunk: [u8], mut out: Vec<u8>) fails { EncodeError } {
+    if e.finished { fail .Finished }
+    e.stream.push(e.dict.shared, chunk, mut out)
+}
+
+/// Writes everything pushed so far, up to a whole byte: a decoder given the output up to here
+/// returns all the input up to here. Each flush costs some compression. Fails `Finished` after
+/// [[Encoder.finish]].
+pub fn Encoder.flush(mut e: Encoder, mut out: Vec<u8>) fails { EncodeError } {
+    if e.finished { fail .Finished }
+    e.stream.flush(e.dict.shared, mut out)
+}
+
+/// Writes what is left and ends the stream. Every call after this one fails `Finished`.
+pub fn Encoder.finish(mut e: Encoder, mut out: Vec<u8>) fails { EncodeError } {
+    if e.finished { fail .Finished }
+    e.finished = true
+    e.stream.finish(e.dict.shared, mut out)
+}
+
+priv fn check_options(opts: EncodeOptions) fails { EncodeError } {
+    if opts.level > MAX_LEVEL { fail .InvalidLevel }
+    if opts.window_log < MIN_WINDOW_LOG || opts.window_log > MAX_WINDOW_LOG { fail .InvalidWindow }
+}
+
+priv fn no_dict() -> Dict { Dict { shared: brotli_encode.core.Shared.none() } }
+
+priv fn new_encoder(opts: EncodeOptions, move dict: Dict) -> Encoder {
+    Encoder { dict, stream: brotli_encode.core.Stream.new(opts.level, opts.window_log, opts.size_hint), finished: false }
+}
+
+priv fn encode_whole(input: [u8], dict: Dict, opts: EncodeOptions, mut out: Vec<u8>) -> u64 {
+    let before = out.len()
+    brotli_encode.core.encode(dict.shared, input, opts.level, opts.window_log, mut out)
+    out.len() - before
+}

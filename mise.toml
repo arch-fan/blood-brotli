@@ -1,0 +1,65 @@
+# Developer tools and tasks. Versions are exact, and mise.lock holds the download URL and
+# checksum of each tool. Nothing comes from the system, not even a C compiler.
+
+min_version = "2026.11.6"
+
+[settings]
+lockfile = true
+
+[tools]
+# The Blood compiler and its standard library. Run it through tools/blood.
+"github:anomalyco/blood" = "0.0.22"
+# `zig cc` is the clang that Blood compiles and links with (tools/blood-cc). It also
+# builds Google's brotli (mise run google).
+zig = "0.17.1"
+# Installs the skills that agents use here (apm.yml, mise run agents).
+apm = "0.40.1"
+# Releases: the next version, from the conventional commits, and its tag (cog.toml).
+cocogitto = "7.0.0"
+# GitHub's API, for the releases too.
+gh = "2.108.0"
+
+[tasks.check]
+description = "Types, lints and tests: run it before every commit"
+depends = ["fetch"]
+# Blood has no formatter yet.
+run = ["tools/blood check", "tools/blood lint", "tools/blood test"]
+
+[tasks.test]
+description = "Run the tests"
+depends = ["fetch"]
+run = "tools/blood test"
+
+[tasks.fetch]
+description = "Download the packages that package.lock records, which Blood does not do on its own"
+hide = true
+run = "tools/blood pkg fetch"
+
+[tasks.agents]
+description = "Install the skills for agents that apm.lock.yaml records"
+run = "apm install --frozen"
+
+[tasks.google]
+description = "Download Google's brotli and build its command line tool, target/brotli-ref, to test against"
+run = "tools/google-brotli"
+
+[tasks.conformance]
+description = "Run Google's test suite and thousands of generated cases (docs/conformance.md)"
+depends = ["fetch", "google"]
+# A release build, because many cases are large. Arguments go to the last command:
+# `mise run conformance random` runs one group and `-j 2` uses two processes.
+run = ["tools/blood build conformance.main -o target/conformance/suite", "target/conformance/suite"]
+
+[tasks.compare]
+description = "Compare size, time and memory with Google's encoder, level by level"
+depends = ["fetch", "google"]
+# Arguments go to the last command: `mise run compare 5 11 README.md` tries two levels and a file.
+run = ["tools/blood build compare.main -o target/compare", "target/compare"]
+
+[tasks.install-check]
+description = "Install the last commit from Git in an empty project and compress with it"
+run = "tools/install-check"
+
+[tasks.bump]
+description = "Release: test main on GitHub Actions, then tag the next version and push it (mise run bump --auto; or --minor, --patch, --version X.Y.Z)"
+run = "tools/bump"

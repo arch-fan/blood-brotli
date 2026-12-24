@@ -1,0 +1,147 @@
+/// Google's tests of the encoder, case by case and with the same parameters and limits.
+namespace conformance
+
+const LEVELS: [u8; 4] = [1, 6, 9, 11]
+
+/// CMakeLists.txt: `roundtrip/*`.
+priv fn add_cmake(mut out: Vec<Case>) needs { std.sys.Fs } fails { Failed } {
+    let files: [str; 7] = [
+        "tests/testdata/alice29.txt", "tests/testdata/asyoulik.txt", "tests/testdata/lcet10.txt",
+        "tests/testdata/plrabn12.txt", "c/enc/encode.c", "c/common/dictionary.h", "c/dec/decode.c",
+    ]
+    for file in files {
+        let len = file_size(file)?
+        // The tests run the command line tool, which takes the smallest window that the file fits in
+        // and reads in pieces.
+        let window_log: u64 = 10
+        while (1 << window_log) - 16 < len { window_log += 1 }
+        for level in LEVELS {
+            let calls = Calls.Push { size: 1 << 19, flush: false }
+            let work = Encode { input: .File(file.clone()), opts: .{ level, window_log }, calls }
+            out.push(encode_case("cmake", "roundtrip/$file/$level", len, move work))
+        }
+    }
+}
+
+/// `TESTDATA_FILES` of python/tests/_test_utils.py.
+const PYTHON_FILES: [str; 8] = [
+    "empty", "10x10y", "alice29.txt", "random_org_10k.bin", "mapsdatazrh", "ukkonooa", "cp1251-utf16le", "cp852-utf8",
+]
+
+/// python/tests/compress_test.py and python/tests/compressor_test.py.
+priv fn add_python(mut out: Vec<Case>) needs { std.sys.Fs } fails { Failed } {
+    for file in PYTHON_FILES {
+        let path = "tests/testdata/$file"
+        let len = file_size(path)?
+        for level in LEVELS {
+            for window_log in [10u64, 15, 20, 24] {
+                let work = Encode { input: .File(path.clone()), opts: .{ level, window_log } }
+                out.push(encode_case("python-compress", "$file quality $level lgwin $window_log", len, move work))
+            }
+        }
+    }
+    for file in PYTHON_FILES {
+        let path = "tests/testdata/$file"
+        let len = file_size(path)?
+        for level in LEVELS {
+            for (name, calls) in [
+                ("single_process", Calls.one_push()),
+                ("multiple_process", Calls.Push { size: 2048, flush: false }),
+                ("multiple_process_and_flush", Calls.Push { size: 2048, flush: true }),
+            ] {
+                let work = Encode { input: .File(path.clone()), opts: .{ level }, calls: calls.clone() }
+                let case = encode_case("python-compressor", "$name $file quality $level", len, move work)
+                // Every flush is checked, with one more process for each.
+                if name == "multiple_process_and_flush" { case.cost += len / 2048 * 5000 }
+                out.push(move case)
+            }
+        }
+    }
+}
+
+/// go/cbrotli/cbrotli_test.go.
+priv fn add_go(mut out: Vec<Case>) {
+    let html: str = "<html><body><H1>Hello world</H1></body></html>"
+    let own = [
+        ("TestEncoderNoWrite", GoTest.NoWrite), ("TestEncoderEmptyWrite", .EmptyWrite),
+        ("TestEncoderStreams", .Streams), ("TestEncoderFlush", .Flush),
+        ("TestDecoderStreaming", .DecoderStreaming), ("TestDecodeFuzz", .DecodeFuzz),
+        ("TestDecodeTrailingData", .DecodeTrailingData),
+    ]
+    for (name, work) in own {
+        out.push(Case { group: "go", name: name.clone(), cost: if work == .Streams { 800000 } else { 10000 }, job: .Go(work) })
+    }
+    out.push(encode_case("go", "TestWriter", html.len(), Encode {
+        input: .Repeat { text: html.clone(), times: 1 }, opts: .{ level: 1 }, calls: Calls.one_push(),
+    }))
+    out.push(encode_case("go", "TestEncoderLargeInput", 1000000, Encode {
+        input: .Noise(1000000), opts: .{ level: 5 }, calls: Calls.one_push(),
+    }))
+    // Google decompresses with its reader in one and at once in the other. Here both decoders
+    // check every case.
+    for name in ["TestReader", "TestDecode"] {
+        out.push(encode_case("go", name.clone(), 120000, Encode {
+            input: .Repeat { text: "hello world!", times: 10000 }, opts: .{ level: 5 },
+        }))
+    }
+    for (text, times) in [("", 0u64), ("A", 1), (html.clone(), 10), (html.clone(), 1000)] {
+        let len = text.len() * times
+        out.push(encode_case("go", "TestEncodeDecode $len bytes", len, Encode {
+            input: .Repeat { text: text.clone(), times }, opts: .{ level: 5 }, size: .AtMost(len / 2 + 19),
+        }))
+    }
+    out.push(encode_case("go", "TestEncodeDecodeWithDictionary", 4096, Encode {
+        input: .Quadratic(4096), opts: .{ level: 5 }, dict: .Some(.Quadratic(4096)), size: .AtMost(20),
+    }))
+}
+
+/// java/org/brotli/wrapper/enc/*Test.java, with test_corpus.zip, and the round trips of
+/// java/org/brotli/wrapper/dec/CornerCasesTest.java.
+priv fn add_java(mut out: Vec<Case>) needs { std.sys.Fs } fails { Failed } {
+    let corpus = open_zip("test_corpus")?
+    let all_levels = brotli_encode.EncodeOptions.standard()
+    for entry in corpus.entries() {
+        let (path, len) = (entry.path.clone(), entry.uncompressed_size)
+        // Where they write in chunks, the Java tests pass without doing anything if there is only one.
+        let modes: Vec<(str, Calls)> = [("WRITE_ALL", Calls.one_push())]
+        if len > 256 { modes.push(("WRITE_CHUNKS", Calls.Push { size: 256, flush: false })) }
+        for (mode, calls) in modes {
+            let work = Encode { input: .Corpus(path.clone()), opts: all_levels, calls: calls.clone() }
+            out.push(encode_case("java-channel", "BrotliEncoderChannelTest.$path.$mode", len, move work))
+        }
+    }
+    for entry in corpus.entries() {
+        let (path, len) = (entry.path.clone(), entry.uncompressed_size)
+        let modes: Vec<(str, Calls)> = [("WRITE_ALL", Calls.one_push()), ("WRITE_BYTE", Calls.Push { size: 1, flush: false })]
+        if len > 256 { modes.push(("WRITE_CHUNKS", Calls.Push { size: 256, flush: false })) }
+        for (mode, calls) in modes {
+            let work = Encode { input: .Corpus(path.clone()), opts: all_levels, calls: calls.clone() }
+            out.push(encode_case("java-stream", "BrotliOutputStreamTest.$path.$mode", len, move work))
+        }
+    }
+    for entry in corpus.entries() {
+        // One test in Java.
+        for window_log in 10..23u64 {
+            let work = Encode { input: .Corpus(entry.path.clone()), opts: .{ level: 6, window_log } }
+            out.push(encode_case("java-encoder", "EncoderTest.${entry.path} window $window_log", entry.uncompressed_size, move work))
+        }
+    }
+    for entry in corpus.entries() {
+        let len = entry.uncompressed_size
+        let work = Encode {
+            input: .Corpus(entry.path.clone())
+            opts: .{ level: 9, window_log: 23 }
+            calls: Calls.one_push()
+            dict: .Some(.Corpus(entry.path.clone()))
+            size: .AtMost(79 + len / 65536)
+        }
+        out.push(encode_case("java-dictionary", "UseCompoundDictionaryTest.${entry.path}", len, move work))
+    }
+    out.push(encode_case("java-corner", "EmptyInputTest", 0, Encode { input: .Noise(0), opts: all_levels, size: .Exactly(1) }))
+    out.push(encode_case("java-corner", "CornerCasesTest.testPowerOfTwoInput", 1 << 24, Encode { input: .BitCounts(1 << 24), opts: all_levels }))
+    out.push(encode_case("java-corner", "CornerCasesTest.testInputOffset", 19, Encode { input: .BitCounts(19), opts: all_levels }))
+}
+
+priv fn encode_case(group: str, move name: str, len: u64, move work: Encode) -> Case {
+    Case { group: group.clone(), name, cost: encode_cost(work.opts.level, len), job: .Encode(move work) }
+}

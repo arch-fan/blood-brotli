@@ -1,0 +1,49 @@
+namespace brotli_encode.core
+
+test "a mask turned by a place has the newest position of its row first" {
+    for ways in [32u64, 64] {
+        for by in 1..ways {
+            let mask: u64 = (1 << 3) | (1 << 17) | (1 << (ways - 1))
+            let turned_one = turned(mask, by, ways)
+            for k in 0..ways { assert (turned_one >> k) & 1 == (mask >> ((k + by) % ways)) & 1 }
+        }
+    }
+}
+
+test "copies are as long as the bytes are alike" {
+    for size in 0..60u64 {
+        let data: Vec<u8> = Vec.filled(200, 'x')
+        data[100 + size] = 'y'
+        assert copy_length(data, 10, 100, std.simd.u8x16.load(data, 100)) == size
+        if size >= SWIFT_LEAST { assert swift_length(data, 10, 100) == size }
+    }
+}
+
+test "rows find each position by its hash until others take its place" {
+    let how = SEARCHES[4]
+    let slab: Vec<u32> = Vec.filled(TABLE + (how.ways << 8), 0u32)
+    let tags: Vec<u8> = Vec.filled(how.ways << 8, 0u8)
+    // The same eight bytes every 40, and others in between.
+    let data: Vec<u8> = []
+    for i in 0..30u64 {
+        data.push_bytes("<common>")
+        while data.len() < 40 * (i + 1) { data.push((data.len() * 7 % 101 + i).to_u8()) }
+    }
+    let far: [u32; 4] = [1003, 1003, 1003, 1003]
+    let least = rated(LEAST_WORTH, 0)
+    for i in 0..29u64 {
+        let found = look(data, 40 * i, data.len() - MARGIN, 1 << 20, far, how, 8, mut slab, mut tags, least)
+        if i > 1 { assert found & 0xffff_ffff == 40 } else if i == 0 { assert found == least }
+    }
+    // Too far for a smaller window.
+    assert look(data, 40 * 29, data.len() - MARGIN, 39, far, how, 8, mut slab, mut tags, least) == least
+}
+
+test "words of the static dictionary, whole and without their end" {
+    let data = "  the government0000000000000000000000"
+    let (found, spelled) = look_word(data, 6, 100, rated(LEAST_WORTH, 0))
+    assert spelled == 10 | (10 << 8)
+    assert found & 0xffff_ffff > 100
+    let (_, none) = look_word("zqxjzqxjzqxjzqxj", 0, 100, rated(LEAST_WORTH, 0))
+    assert none == 0
+}

@@ -1,0 +1,193 @@
+/// Chooses the commands for levels up to 9 when the caller gives a dictionary: the best copy at each
+/// position, or at one of the next few if it is better there (as in the Brotli Authors' encoder; see
+/// LICENSE.brotli).
+namespace brotli_encode.core
+
+/// Points for each byte that a copy saves, and what it loses for each bit of its distance.
+const BYTE_POINTS: i64 = 135
+const BIT_POINTS: i64 = 30
+/// The points a copy needs, and those it needs over the one before to wait for it.
+const LEAST_POINTS: i64 = 100
+const WAIT_POINTS: i64 = 175
+
+/// A copy, and how good it is.
+@derive(Copy)
+struct Found {
+    points: i64
+    len: u64
+    distance: u64
+    /// The length of the dictionary's word, or 0.
+    word: u64
+}
+
+struct Greedy {
+    how: Level
+    table: brotli_encode.matches.Table
+    /// How often the static dictionary was tried and had something: where it hardly does, it is
+    /// tried no more.
+    tried: u64
+    useful: u64
+}
+
+/// For `size` bytes of data, or more if `size` is the window.
+fn Greedy.new(move how: Level, size: u64) -> Greedy {
+    let bits = std.num.min(how.bits, std.num.max(64 - size.leading_zeros(), 8))
+    Greedy { how, table: brotli_encode.matches.Table.new(bits, how.ways_log, how.width), tried: 0, useful: 0 }
+}
+
+/// The distances that the codes 0 to 15 stand for. Those under 1 wrap to very large ones.
+@inline
+@overflow(wrap)
+fn near_distances(recent: [u32; 4]) -> [u64; 16] {
+    let out = [0u64; 16]
+    for k in 0..16u64 { out[k] = (recent[RECENT[k].to_u64()].to_i64() + RECENT_ADDS[k].to_i64()).to_u64() }
+    out
+}
+
+/// What each of the codes 0 to 15 loses against the first one.
+const NEAR_LOSES: [u8; 16] = [0, 39, 43, 43, 49, 49, 51, 51, 53, 53, 43, 43, 45, 45, 47, 47]
+
+/// The best copy for `data[at..end]`, if one has more than the least points. Then `at` can be
+/// found too.
+@overflow(wrap)
+fn Greedy.look(mut g: Greedy, shared: Shared, data: [u8], at: u64, end: u64, reach: u64, distances: [u64; 16]) -> Found {
+    let best = Found { points: LEAST_POINTS, len: 0, distance: 0, word: 0 }
+    let limit = end - at
+    let near = std.num.min(at, reach)
+    let farthest = near + shared.bytes.len()
+    for k in 0..g.how.recents {
+        let distance = distances[k]
+        if distance == 0 || distance > farthest { continue }
+        if best.len < limit && distance <= near && data[at + best.len] != data[at + best.len - distance] { continue }
+        let len = shared.common(data, at, near, distance, limit)
+        if len < 2 || (len == 2 && k > 1) { continue }
+        let points = len.to_i64() * BYTE_POINTS + 15 - NEAR_LOSES[k].to_i64()
+        if points > best.points { best = Found { points, len, distance, word: 0 } }
+    }
+    let hash = g.table.hash(data, at)
+    let next = if best.len < limit { data[at + best.len] } else { 0 }
+    for back in 0..1u64 << g.how.ways_log {
+        let seen = g.table.seen(hash, back)
+        if seen == 0 { break }
+        let distance = at + 1 - seen
+        if distance > near { break }
+        if best.len >= limit { break }
+        if data[seen - 1 + best.len] != next { continue }
+        let len = brotli_encode.matches.common(data, seen - 1, at, limit)
+        if len < 4 { continue }
+        let points = len.to_i64() * BYTE_POINTS - BIT_POINTS * (63 - distance.leading_zeros()).to_i64()
+        if points > best.points {
+            best = Found { points, len, distance, word: 0 }
+            if len < limit { next = data[at + len] }
+        }
+    }
+    g.table.put(hash, at)
+    if !shared.bytes.is_empty() {
+        let found = shared.index.find(shared.bytes, data, at, end, g.how.depth, best.len)
+        if found > 0 {
+            let distance = near + (found & 0xffff_ffff)
+            let len = found >> 32
+            let points = len.to_i64() * BYTE_POINTS - BIT_POINTS * (63 - distance.leading_zeros()).to_i64()
+            if points > best.points && distance <= FARTHEST { best = Found { points, len, distance, word: 0 } }
+        }
+    }
+    if best.len == 0 && g.how.words && g.useful >= g.tried >> 7 && farthest + (1 << 18) <= FARTHEST {
+        g.tried += 1
+        best = quick_word(data[at..end], farthest + 1, best)
+        if best.len > 0 { g.useful += 1 }
+    }
+    best
+}
+
+/// The best word for the start of `text`, whole or without its last bytes, if it is better than
+/// `best`. `base` is the distance of the first word.
+@overflow(wrap)
+fn quick_word(text: [u8], base: u64, best: Found) -> Found {
+    let out = best
+    let first = std.bytes.load_u32_le(text, 0)
+    let slot = word_hash(first)
+    for i in WORD_STARTS[slot].to_u64()..WORD_STARTS[slot + 1].to_u64() {
+        let word = (WORD_LIST[i].to_u64() >> 11) & 31
+        let index = WORD_LIST[i].to_u64() & 2047
+        let start = WORD_OFFSETS[word].to_u64() + index * word
+        if std.bytes.load_u32_le(WORDS, start) != first { continue }
+        let most = std.num.min(word, text.len())
+        let len: u64 = 4
+        while len < most && WORDS[start + len] == text[len] { len += 1 }
+        if len + 9 < word { continue }
+        let transform = if len == word { 0 } else { CUTS[word - len].to_u64() }
+        let distance = base + index + (transform << WORD_BITS[word])
+        let points = len.to_i64() * BYTE_POINTS - BIT_POINTS * (63 - distance.leading_zeros()).to_i64()
+        if points > out.points { out = Found { points, len, distance, word } }
+    }
+    out
+}
+
+/// The commands for `data[from..to]`. `recent` holds the last distances, and is updated.
+@overflow(wrap)
+fn Greedy.commands(mut g: Greedy, shared: Shared, data: [u8], from: u64, to: u64, reach: u64, mut recent: [u32; 4]) -> Vec<Command> {
+    let out: Vec<Command> = Vec.with_capacity((to - from) / 16 + 1)
+    // The last positions of the stretch before had too few bytes after them to be hashed.
+    for at in from - std.num.min(from, brotli_encode.matches.HASHED - 1)..from {
+        if at + brotli_encode.matches.HASHED <= data.len() { g.table.put(g.table.hash(data, at), at) }
+    }
+    let end = if to - from < brotli_encode.matches.HASHED { from } else { to - brotli_encode.matches.HASHED + 1 }
+    let distances = near_distances(recent)
+    let start = from
+    let at = from
+    let calm = from + g.how.patience
+    while at < end {
+        let found = g.look(shared, data, at, to, reach, distances)
+        if found.len == 0 {
+            at += 1
+            if at > calm {
+                // Data without copies: jump, more and more, and remember fewer positions.
+                let fast = at > calm + 4 * g.how.patience
+                let step: u64 = if fast { 4 } else { 2 }
+                let stop = std.num.min(at + 4 * step, end)
+                while at < stop {
+                    g.table.put(g.table.hash(data, at), at)
+                    at += step
+                }
+            }
+            continue
+        }
+        let delays = g.how.delays
+        while delays > 0 && at + 1 < end {
+            let later = g.look(shared, data, at + 1, to, reach, distances)
+            if later.len == 0 || later.points < found.points + WAIT_POINTS { break }
+            at += 1
+            found = later
+            delays -= 1
+        }
+        let distance = found.distance
+        let code = distance + 15
+        if found.word == 0 {
+            for k in 0..16u64 {
+                if distances[k] == distance {
+                    code = k
+                    break
+                }
+            }
+            if code > 0 {
+                recent = [distance.to_u32(), recent[0], recent[1], recent[2]]
+                distances = near_distances(recent)
+            }
+        }
+        out.push(Command.new(at - start, found.len, found.word, code))
+        // The first two are already in the table. In runs, all but the last few positions are
+        // alike.
+        let next = at + 2
+        at += found.len
+        let stop = std.num.min(at, end)
+        if distance < found.len >> 2 { next = std.num.max(next, at - 4 * distance) }
+        while next < stop {
+            g.table.put(g.table.hash(data, next), next)
+            next += 1
+        }
+        start = at
+        calm = at + found.len + g.how.patience
+    }
+    if start < to { out.push(Command.rest(to - start)) }
+    out
+}

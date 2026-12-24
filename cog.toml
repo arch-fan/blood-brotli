@@ -1,0 +1,26 @@
+# Releases (cocogitto), through `mise run bump --auto`: the next version comes from the
+# conventional commits since the last tag. Blood has no package registry: whoever installs this
+# names a tag, so pushing vX.Y.Z publishes it. tools/bump then writes the GitHub release.
+tag_prefix = "v"
+branch_whitelist = ["main"]
+ignore_merge_commits = true
+# The notes of each version are in its GitHub release.
+disable_changelog = true
+
+# Blood shows and locks the version in package.blood, not the one in the tag.
+pre_bump_hooks = [
+  "perl -pi -e 's/^    version: \".*\"/    version: \"{{version}}\"/' package.blood",
+]
+post_bump_hooks = ["git push --quiet --atomic origin main {{version_tag}}"]
+
+[commit_types]
+# Smaller or faster output is a reason to release.
+perf = { changelog_title = "Performance Improvements", bump_patch = true }
+# The commit of the bump itself, above all.
+chore = { changelog_title = "Miscellaneous Chores", omit_from_changelog = true }
+
+[changelog]
+template = "remote"
+remote = "github.com"
+owner = "arch-fan"
+repository = "blood-brotli"

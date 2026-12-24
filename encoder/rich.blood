@@ -1,0 +1,393 @@
+/// Writes ops with one code for the commands and one for the distances, and many for the literals:
+/// by their blocks and contexts.
+namespace brotli_encode.core
+
+/// How many contexts literals have, times the literals.
+const CONTEXTS: u64 = 64 * 256
+/// With fewer literals than this there is one code, and up to so many, every four contexts are one.
+const RICH_LEAST: u64 = 1024
+const RICH_FEW: u64 = 6000
+/// Most types of blocks, and most codes.
+const RICH_TYPES: u64 = 128
+const RICH_CODES: u64 = 256
+/// How many there may be before those of different types are joined.
+const RICH_JOINED: u64 = 512
+
+/// What is kept to write literals.
+struct Rich {
+    /// The literals, each with its context << 8 and then with its code << 8, in two bytes.
+    symbols: Vec<u8>
+    /// How often each one comes, and then the words of each code.
+    counts: Vec<u32>
+    merger: Merger
+}
+
+/// Without memory until there are enough literals.
+fn Rich.new() -> Rich { Rich { symbols: [], counts: [], merger: Merger.new() } }
+
+/// Makes room for `taken` literals.
+fn Rich.fit(mut r: Rich, taken: u64) {
+    if r.counts.is_empty() { r.counts = Vec.filled(RICH_CODES * 256, 0u32) }
+    if r.symbols.len() >= 2 * taken + 32 { return }
+    r.symbols = []
+    // The next meta-blocks may have a few more.
+    r.symbols = Vec.filled(2 * (taken + taken / 4) + 32, 0u8)
+}
+
+/// Whether there are few bytes that text in UTF-8 doesn't have.
+@inline(never)
+@overflow(wrap)
+fn is_text(bytes: [u8]) -> bool {
+    let odd: u64 = 0
+    // Some of them are enough.
+    for i in 0..bytes.len() / 4 {
+        let b = bytes[4 * i]
+        odd += if b < 9 || b >= 0xf5 || b - 14 < 18 { 1 } else { 0 }
+    }
+    odd * 128 < bytes.len()
+}
+
+/// Whether all the bytes come about as often, so that no code makes them shorter.
+fn is_noise(bytes: [u8]) -> bool {
+    let counts = [0u32; 256]
+    count_bytes(bytes, mut counts)
+    brotli_encode.cost.entropy(counts) / 99 > (bytes.len() * 8 << brotli_encode.cost.LOG_BITS) / 100
+}
+
+/// Sets `symbols` to the `taken` literals of `ops`, each with its context << 8 but for the bits not
+/// in `mask`. `before` has the two bytes before the literals of each op.
+@inline(never)
+@overflow(wrap)
+fn put_contexts(
+    ops: [u8], before: [u16], literals: [u8], taken: u64, first: [u8; 256], second: [u8; 256], mask: u8, mut symbols: [u8],
+) {
+    if before.len() < ops.len() / OP_BYTES || literals.len() < taken + 1 || symbols.len() < 2 * taken + 4 { return }
+    // First as if they all came one after another,
+    let one: u8 = 0
+    let two: u8 = 0
+    for i in 0..taken {
+        let byte = literals[i]
+        std.bytes.store_u16_le_slice(mut symbols, 2 * i, ((((one | two) & mask).to_u64() << 8) | byte.to_u64()).to_u16())
+        two = if i == 0 { 0 } else { second[literals[i - 1].to_u64()] }
+        one = first[byte.to_u64()]
+    }
+    // and then the first two of each op, which come after others. If there are fewer, the next op
+    // sets what this one shouldn't have.
+    let at: u64 = 0
+    for i in 0..ops.len() / OP_BYTES {
+        let (last, other) = ((before[i] & 255).to_u64(), (before[i] >> 8).to_u64())
+        let byte = literals[at].to_u64()
+        std.bytes.store_u16_le_slice(mut symbols, 2 * at, ((((first[last] | second[other]) & mask).to_u64() << 8) | byte).to_u16())
+        symbols[2 * at + 3] = (first[byte] | second[last]) & mask
+        at += Op.nth(ops, i).second & 0xff_ffff
+        if at > taken { return }
+    }
+}
+
+/// Counts the `n` symbols from `at` on.
+@inline(never)
+@overflow(wrap)
+fn count_symbols(symbols: [u8], at: u64, n: u64, mut counts: [u32]) {
+    if counts.len() < CONTEXTS { return }
+    for i in at..at + n { counts[std.bytes.load_u16_le(symbols, 2 * i).to_u64() & (CONTEXTS - 1)] += 1 }
+}
+
+/// Puts the code of each context where the context was.
+@inline(never)
+@overflow(wrap)
+fn name_symbols(mut symbols: [u8], at: u64, n: u64, group: [u32]) {
+    if group.len() < 64 { return }
+    for i in at..at + n {
+        let symbol = std.bytes.load_u16_le(symbols, 2 * i).to_u64()
+        std.bytes.store_u16_le_slice(mut symbols, 2 * i, ((group[(symbol >> 8) & 63] << 8).to_u64() | (symbol & 255)).to_u16())
+    }
+}
+
+/// Writes a meta-block of `len` bytes, whose commands and distances are counted in `slab`.
+@overflow(wrap)
+fn Rich.put(
+    mut r: Rich, len: u64, last: bool, ops: [u8], before: [u16], literals: [u8], taken: u64, how: Search, mut slab: [u32],
+    mut w: brotli_encode.bits.Writer,
+) {
+    if taken < RICH_LEAST {
+        put_ops(len, last, ops, literals, taken, mut slab, mut w)
+        return
+    }
+    r.fit(taken)
+    let mask: u8 = if taken < RICH_FEW { 60 } else { 63 }
+    let mode: u64 = if is_text(literals[0..taken]) { 2 } else { 3 }
+    let blocks = split_bytes(literals[0..taken], how.worth)
+    put_contexts(ops, before, literals, taken, MODES[mode].first, MODES[mode].second, mask, mut r.symbols.view_of_mut())
+    let codes = r.codes(blocks, mode, how.across)
+    let at: u64 = 0
+    for b in 0..blocks.lengths.len() {
+        let n = blocks.lengths[b].to_u64()
+        let t = blocks.types[b].to_u64()
+        name_symbols(mut r.symbols.view_of_mut(), at, n, codes.group.view_of()[t * 64..])
+        at += n
+    }
+
+    put_header(len, last, mut w)
+    let switches = put_blocks(blocks, mut w)
+    // No blocks for the others, and plain distances.
+    w.put(0, 8)
+    for _ in 0..blocks.count { w.put(mode, 2) }
+    put_context_map(codes, mut w)
+    w.put(0, 1)
+    for g in 0..codes.count {
+        put_code(codes.counts.view_of()[g * 256..(g + 1) * 256], 14, mut w, mut r.counts.slice_mut(g * 256, (g + 1) * 256))
+    }
+    put_ops_codes(mut slab, mut w)
+    let state = Written { op: 0, left: 0, at: 0, kept: 0, kept_count: 0 }
+    while true {
+        let place = w.place
+        put_until(ops, r.symbols, slab, r.counts, switches.left, mut state, mut place, mut w.buf.view_of_mut(), mut w.out)
+        w.place = place
+        if state.left == 0 { break }
+        switches.next(blocks, mut w)
+    }
+    w.put(state.kept, state.kept_count)
+    for i in 0..codes.count * 256 { r.counts[i] = 0 }
+}
+
+/// About how many bits, times 2^16, it takes to write literals that come so often, with a code for
+/// each 256 counts.
+@overflow(wrap)
+fn rows_size(counts: Vec<u32>) -> u64 {
+    let bits: u64 = 0
+    for from in 0..counts.len() / 256 { bits += population(counts.view_of()[from * 256..(from + 1) * 256]) }
+    bits
+}
+
+/// Which code each context of each type of block has. Leaves all the counts at 0.
+@overflow(wrap)
+fn Rich.codes(mut r: Rich, blocks: Blocks, mode: u64, across: bool) -> Groups {
+    r.merger.clear()
+    // The histogram of each context, or none.
+    let own: Vec<u32> = Vec.filled(blocks.count * 64, NEVER)
+    // First with those whose last byte is alike, then with the others of the same type, and then
+    // with all.
+    let near: u64 = if mode == 2 { 4 } else { 8 }
+    let all: Vec<u32> = []
+    for t in 0..blocks.count {
+        // One type at a time, because all the counts at once don't fit in the cache.
+        let at: u64 = 0
+        for b in 0..blocks.lengths.len() {
+            let n = blocks.lengths[b].to_u64()
+            if blocks.types[b].to_u64() == t { count_symbols(r.symbols, at, n, mut r.counts.view_of_mut()) }
+            at += n
+        }
+        let type_ones: Vec<u32> = []
+        for from in 0..64 / near {
+            let some: Vec<u32> = []
+            for c in from * near..(from + 1) * near {
+                if r.merger.push(r.counts.view_of()[c * 256..(c + 1) * 256]) {
+                    let one = (r.merger.into.len() - 1).to_u32()
+                    own[t * 64 + c] = one
+                    some.push(one)
+                    let row = r.counts.slice_mut(c * 256, (c + 1) * 256)
+                    for x in mut row { x = 0 }
+                }
+            }
+            r.merger.join(mut some, near)
+            for s in some { type_ones.push(s) }
+        }
+        r.merger.join(mut type_ones, if across { RICH_JOINED } else { RICH_CODES } / blocks.count)
+        for s in type_ones { all.push(s) }
+    }
+    if across || all.len() > RICH_CODES { r.merger.join(mut all, RICH_CODES) }
+    // Numbered in order of appearance. Empty ones follow the one before.
+    let number: Vec<u32> = Vec.filled(r.merger.into.len(), NEVER)
+    let out = Groups { group: Vec.with_capacity(own.len()), count: 0, counts: [] }
+    let current: u32 = 0
+    for h in own {
+        if h != NEVER {
+            let root = r.merger.root(h.to_u64())
+            if number[root] == NEVER {
+                number[root] = out.count.to_u32()
+                out.count += 1
+                for x in r.merger.counts.view_of()[root * 256..(root + 1) * 256] { out.counts.push(x) }
+            }
+            current = number[root]
+        }
+        out.group.push(current)
+    }
+    out
+}
+
+/// How far the writing of a meta-block got.
+@derive(Copy)
+struct Written {
+    /// The next op, and how many literals the one before still has.
+    op: u64
+    left: u64
+    /// The next literal.
+    at: u64
+    /// The distance before, which goes with the next command.
+    kept: u64
+    kept_count: u64
+}
+
+/// Writes ops until there are no more, or `most` literals and there is another one.
+@inline(never)
+@overflow(wrap)
+fn put_until(
+    ops: [u8], symbols: [u8], slab: [u32], words: [u32], most: u64, mut state: Written, mut place: brotli_encode.bits.Place, mut buf: [u8], mut out: Vec<u8>,
+) {
+    if slab.len() < OPS_SIZE || buf.len() < brotli_encode.bits.LEAST || words.len() < 1 << 16 { return }
+    let p = place
+    let room = most
+    let at = state.at
+    let i = state.op
+    let left = state.left
+    let kept = state.kept
+    let kept_count = state.kept_count
+    while true {
+        let some = std.num.min(left, room)
+        room -= some
+        left -= some
+        while some > 4 {
+            if p.full() {
+                brotli_encode.bits.spill(buf, p.at, mut out)
+                p.at = 0
+            }
+            let (four, four_count) = four_symbols(words, std.bytes.load_u64_le(symbols, 2 * at), 4)
+            p.put(mut buf, four, four_count)
+            at += 4
+            some -= 4
+        }
+        if some > 0 {
+            // The last ones may be fewer. They mostly are, and telling without jumping is cheaper.
+            let (four, four_count) = four_symbols(words, std.bytes.load_u64_le(symbols, 2 * at), some)
+            p.put(mut buf, four, four_count)
+            at += some
+        }
+        if left > 0 || i * OP_BYTES >= ops.len() { break }
+        if p.full() {
+            brotli_encode.bits.spill(buf, p.at, mut out)
+            p.at = 0
+        }
+        let o = Op.nth(ops, i)
+        i += 1
+        put_op(o, slab, kept, kept_count, mut p, mut buf)
+        left = o.second & 0xff_ffff
+        let far = slab[OPS_FAR_WORDS + (o.far() & 63)].to_u64()
+        kept = (far & 0xffff) | (((o.second >> 32) & 0x3ff_ffff) << (far >> 16))
+        kept_count = (far >> 16) + (o.second >> 58)
+    }
+    place = p
+    state = Written { op: i, left, at, kept, kept_count }
+}
+
+/// The words of the first `left` of four literals together, and how many bits they have.
+@inline(always)
+@overflow(wrap)
+fn four_symbols(words: [u32], four: u64, left: u64) -> (u64, u64) {
+    let a = words[four & 0xffff].to_u64()
+    let b = words[(four >> 16) & 0xffff].to_u64()
+    let c = words[(four >> 32) & 0xffff].to_u64()
+    let d = words[four >> 48].to_u64()
+    if left < 2 { b = 0 }
+    if left < 3 { c = 0 }
+    if left < 4 { d = 0 }
+    join_words(a, b, c, d)
+}
+
+/// The shortest block of literals.
+const BLOCK_LEAST: u64 = 512
+
+/// Finds blocks of bytes in one pass: each stretch goes on with the code of the one before, or
+/// goes back to the one before that, or takes a new one if that saves
+/// more than `worth` bits.
+@inline(never)
+@overflow(wrap)
+fn split_bytes(bytes: [u8], worth: u64) -> Blocks {
+    let n = bytes.len()
+    let blocks = Blocks { types: [0], lengths: [0], count: 1 }
+    // How often each type has each byte, and n log n of that.
+    let counts: Vec<u32> = Vec.filled(256, 0u32)
+    let logs: Vec<u64> = Vec.filled(256, 0u64)
+    let totals: Vec<u64> = [0]
+    let current: u64 = 0
+    let last: u64 = 0
+    let length = BLOCK_LEAST
+    let kept: u64 = 0
+    let at: u64 = 0
+    while at < n {
+        // What is left at the end goes with the last stretch if it is short.
+        let end = if n - at < length + BLOCK_LEAST / 2 { n } else { at + length }
+        let own = [0u32; 256]
+        count_bytes(bytes[at..end], mut own)
+        // What it takes to use the code of each of the last two types: how much worse that
+        // makes them both than with codes of their own.
+        let all = end - at
+        let alone = brotli_encode.cost.n_log2(all)
+        let sums = [
+            brotli_encode.cost.n_log2(all + totals[current]) - alone - brotli_encode.cost.n_log2(totals[current])
+            brotli_encode.cost.n_log2(all + totals[last]) - alone - brotli_encode.cost.n_log2(totals[last])
+        ]
+        let (first, second) = grown(own, counts.view_of()[current * 256..], logs.view_of()[current * 256..], counts.view_of()[last * 256..], logs.view_of()[last * 256..])
+        // Rounding may leave it a little under 0.
+        let stay = if (sums[0] - first) >> 63 == 1 { 0 } else { (sums[0] - first) >> 16 }
+        let back = if (sums[1] - second) >> 63 == 1 { 0 } else { (sums[1] - second) >> 16 }
+        let kind = current
+        if at > 0 {
+            if stay > worth && back > worth && blocks.count < RICH_TYPES {
+                kind = blocks.count
+                blocks.count += 1
+                for _ in 0..256u64 {
+                    counts.push(0)
+                    logs.push(0)
+                }
+                totals.push(0)
+            } else if back + 20 < stay {
+                kind = last
+            }
+        }
+        if kind != current {
+            last = current
+            current = kind
+            blocks.types.push(kind.to_u32())
+            blocks.lengths.push(0)
+            kept = 0
+            length = BLOCK_LEAST
+        } else {
+            kept += 1
+            if kept > 1 { length += BLOCK_LEAST }
+        }
+        blocks.lengths[blocks.lengths.len() - 1] += all.to_u32()
+        absorb(own, mut counts.slice_mut(kind * 256, kind * 256 + 256), mut logs.slice_mut(kind * 256, kind * 256 + 256))
+        totals[kind] += all
+        at = end
+    }
+    blocks
+}
+
+/// How much n log n grows when the counts `own` join those of each of the two types.
+@inline(never)
+@overflow(wrap)
+fn grown(own: [u32; 256], a: [u32], a_logs: [u64], b: [u32], b_logs: [u64]) -> (u64, u64) {
+    if a.len() < 256 || a_logs.len() < 256 || b.len() < 256 || b_logs.len() < 256 { return (0, 0) }
+    let first: u64 = 0
+    let second: u64 = 0
+    for s in 0..256u64 {
+        let n = own[s].to_u64()
+        if n == 0 { continue }
+        let alone = brotli_encode.cost.n_log2(n)
+        first += brotli_encode.cost.n_log2(n + a[s].to_u64()) - a_logs[s] - alone
+        second += brotli_encode.cost.n_log2(n + b[s].to_u64()) - b_logs[s] - alone
+    }
+    (first, second)
+}
+
+/// Adds the counts `own` to those of a type.
+@inline(never)
+@overflow(wrap)
+fn absorb(own: [u32; 256], mut counts: [u32], mut logs: [u64]) {
+    if counts.len() < 256 || logs.len() < 256 { return }
+    for s in 0..256u64 {
+        if own[s] == 0 { continue }
+        counts[s] += own[s]
+        logs[s] = brotli_encode.cost.n_log2(counts[s].to_u64())
+    }
+}

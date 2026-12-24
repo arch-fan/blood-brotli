@@ -1,0 +1,84 @@
+/// The tests of go/cbrotli/cbrotli_test.go that look at more than a round trip.
+namespace conformance
+
+priv fn run_go(lab: Lab, which: GoTest) needs { std.sys.Fs, std.sys.Process } fails { Failed } {
+    try {
+        match which {
+            .NoWrite => {
+                let e = brotli_encode.Encoder.with_options(.{ level: 5 })?
+                let out: Vec<u8> = []
+                e.finish(mut out)?
+                check_stream(lab, out, "", "", 22)?
+                if !((try e.push("hi", mut out)).err() is .Some(.Finished)) { fail Failed { why: "no error for a push after the end" } }
+            }
+            .EmptyWrite => {
+                let e = brotli_encode.Encoder.with_options(.{ level: 5 })?
+                let out: Vec<u8> = []
+                e.push("", mut out)?
+                e.finish(mut out)?
+                check_stream(lab, out, "", "", 22)?
+            }
+            .Streams => {
+                // Half of the 8 windows that Google makes.
+                let input = std.rand.stream_bytes(1, 4 << 16)
+                let e = brotli_encode.Encoder.with_options(.{ level: 11, window_log: 16 })?
+                let out: Vec<u8> = []
+                e.push(input, mut out)?
+                if out.len() == 0 { fail Failed { why: "nothing written after ${input.len()} bytes" } }
+                e.finish(mut out)?
+                check_stream(lab, out, input, "", 16)?
+            }
+            .Flush => {
+                let input = std.rand.stream_bytes(2, 32766)
+                let e = brotli_encode.Encoder.with_options(.{ level: 5 })?
+                let out: Vec<u8> = []
+                e.push(input, mut out)?
+                e.flush(mut out)?
+                if out.len() == 0 { fail Failed { why: "nothing written after a flush" } }
+                check_stream(lab, ended(out), input, "", 22)?
+                e.finish(mut out)?
+                check_stream(lab, out, input, "", 22)?
+            }
+            .DecoderStreaming => {
+                let e = brotli_encode.Encoder.with_options(.{ level: 5, window_log: 20 })?
+                let out: Vec<u8> = []
+                let sent: Vec<u8> = []
+                for segment in ["first", "second", "third"] {
+                    e.push(segment, mut out)?
+                    e.flush(mut out)?
+                    sent.push_bytes(segment)
+                    check_stream(lab, ended(out), sent, "", 20)?
+                }
+                e.finish(mut out)?
+                check_stream(lab, out, sent, "", 20)?
+            }
+            .DecodeFuzz => {
+                let stream = brotli_encode.compress_level(hello(), 5)?
+                let rng = std.rand.seeded(0)
+                // That the decoder ends is enough for Google. That it never complains would be odd.
+                let refused: u64 = 0
+                for _ in 0..100u64 {
+                    let broken = stream.clone()
+                    for _ in 0..5u64 { broken[rng.below(broken.len())] = rng.next().to_u8() }
+                    if (try official_decode(broken, brotli.DEFAULT_MAX_OUT)).is_err() { refused += 1 }
+                }
+                if refused == 0 { fail Failed { why: "brotli package: takes every broken stream" } }
+            }
+            .DecodeTrailingData => {
+                let stream = brotli_encode.compress_level(hello(), 5)?
+                stream.push(0)
+                if (try official_decode(stream, brotli.DEFAULT_MAX_OUT)).is_ok() { fail Failed { why: "brotli package: takes bytes after the end" } }
+            }
+        }
+    } catch {
+        Failed { why } => fail Failed { why }
+        e => fail Failed { why: "the encoder: $e" }
+    }
+}
+
+/// The input of the tests of the decoder.
+priv fn hello() -> Vec<u8> {
+    let out: Vec<u8> = []
+    for _ in 0..100u64 { out.push_bytes("hello world!") }
+    out
+}

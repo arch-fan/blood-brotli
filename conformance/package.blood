@@ -1,0 +1,15 @@
+/// Google's test suite for its brotli v1.2.1, and tests of our own, against `brotli_encode`.
+///
+/// It is a package apart because it reads files and starts processes: `brotli_encode` has no
+/// capabilities, and whoever installs it gets none of this. `mise run conformance` runs it.
+Package {
+    name: "conformance"
+    entry: "conformance.main"
+    caps: [.Env, .Fs, .Process, .Stdio]
+    deps: [
+        Dep { name: "brotli_encode", source: .Path { path: ".." } }
+        Dep { name: "brotli", source: .Blood }
+        Dep { name: "zip", source: .Blood }
+    ]
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

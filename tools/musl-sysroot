@@ -1,0 +1,11 @@
+#!/bin/sh
+# The folder where blood looks for a musl C library before it links a static binary.
+# zig brings its own, and tools/blood-cc uses that one, so these files only have to exist.
+set -eu
+lib="$1/usr/lib/x86_64-linux-musl"
+[ -f "$lib/libc.a" ] && exit
+mkdir -p "$lib"
+: >"$lib/crt1.o"
+: >"$lib/crti.o"
+: >"$lib/crtn.o"
+printf '!<arch>\n' | tee "$lib/libm.a" >"$lib/libc.a"

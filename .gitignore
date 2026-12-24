@@ -1,0 +1,11 @@
+# Builds, Blood's caches (tools/blood) and Google's brotli (mise run google).
+/target/
+
+# What `blood pkg lock` unpacks.
+/.blood/
+
+# What apm fetches and writes for agents to read, from apm.yml and apm.lock.yaml.
+# `mise run agents` fetches them.
+apm_modules/
+/.claude/
+/.mcp.json

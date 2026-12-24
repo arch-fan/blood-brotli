@@ -1,0 +1,80 @@
+/// Logarithms and entropies as integers, so that every build makes the same choices.
+namespace brotli_encode.cost
+
+/// Fraction bits of [[log2]].
+pub const LOG_BITS: u64 = 16
+
+const SIZE: u64 = 4096
+const LOG2: [u32; 4097] = log2_table()
+
+@overflow(wrap)
+fn log2_table() -> [u32; 4097] {
+    let out = [0u32; 4097]
+    for n in 2..4097u64 {
+        let whole = 63 - n.leading_zeros()
+        let x = n << (31 - whole)
+        let log = whole
+        // Squaring doubles the logarithm: each time, the next bit is whether x reaches 2.
+        for _ in 0..LOG_BITS {
+            x = (x * x) >> 31
+            log <<= 1
+            if x >= 1 << 32 {
+                x >>= 1
+                log += 1
+            }
+        }
+        out[n] = log.to_u32()
+    }
+    out
+}
+
+/// log2(n) with [[LOG_BITS]] fraction bits; 0 for 0.
+@inline
+@overflow(wrap)
+pub fn log2(n: u64) -> u64 {
+    if n <= SIZE { return LOG2[n].to_u64() }
+    let shift = 52 - n.leading_zeros()
+    let low = LOG2[n >> shift].to_u64()
+    let high = LOG2[(n >> shift) + 1].to_u64()
+    low + (((high - low) * (n & ((1 << shift) - 1))) >> shift) + (shift << LOG_BITS)
+}
+
+const N_LOG2: [u32; 4097] = n_log2_table()
+
+@overflow(wrap)
+fn n_log2_table() -> [u32; 4097] {
+    let out = [0u32; 4097]
+    for n in 0..4097u64 { out[n] = n.to_u32() * LOG2[n] }
+    out
+}
+
+/// n log2(n), as [[log2]].
+@inline
+@overflow(wrap)
+pub fn n_log2(n: u64) -> u64 { if n <= SIZE { N_LOG2[n].to_u64() } else { n * log2(n) } }
+
+/// Bits that an ideal code spends on symbols with these counts, with [[LOG_BITS]] fraction
+/// bits.
+@overflow(wrap)
+pub fn entropy(counts: [u32]) -> u64 {
+    let total: u64 = 0
+    let sum: u64 = 0
+    for c in counts {
+        total += c.to_u64()
+        sum += n_log2(c.to_u64())
+    }
+    let all = n_log2(total)
+    if all > sum { all - sum } else { 0 }
+}
+
+/// Appends what each symbol costs in a code for these counts, in 1/256 of a bit.
+@overflow(wrap)
+pub fn prices(counts: [u32], mut out: Vec<u32>) {
+    let total: u64 = 0
+    for c in counts { total += c.to_u64() }
+    let all = log2(total)
+    for c in counts {
+        let bits = if c == 0 { all + (2 << LOG_BITS) } else { all - log2(c.to_u64()) }
+        out.push(std.num.clamp(bits >> 8, 256, 14 * 256).to_u32())
+    }
+}

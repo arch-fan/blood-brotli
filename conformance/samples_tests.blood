@@ -1,0 +1,43 @@
+namespace conformance
+
+/// Whether the `brotli` package gets the input back from the stream, and from what there was of it
+/// after each flush. The suite asks Google's decoder too, which also knows of dictionaries.
+priv fn reads_back(s: Sample) -> bool {
+    let e = encode(s.input, [], s.opts, s.calls) catch { Failed { .. } => return false }
+    for f in e.flushes { if !decodes_to(ended(e.stream.view_of()[..f.written]), s.input.view_of()[..f.read]) { return false } }
+    declared_window(e.stream) <= s.opts.window_log && decodes_to(e.stream, s.input)
+}
+
+priv fn decodes_to(stream: [u8], want: [u8]) -> bool {
+    let got = official_decode(stream, want.len()) catch { Failed { .. } => return false }
+    got == want
+}
+
+test "any small input reads back, in pieces and with flushes" {
+    verify.property(.{ seed: 1, trials: 300 }) { mut t =>
+        let s = draw_sample(mut t, .Tiny, false)
+        t.show("sample", describe(s))
+        reads_back(s)
+    }
+}
+
+test "inputs longer than the window read back" {
+    verify.property(.{ seed: 2, trials: 40 }) { mut t =>
+        let s = draw_sample(mut t, .Small, false)
+        t.show("sample", describe(s))
+        reads_back(s)
+    }
+}
+
+test "samples have small windows overflown, dictionaries and flushes" {
+    let (overflown, with_dict, longer_than_dict, flushes) = (0u64, 0u64, 0u64, 0u64)
+    for seed in 0..500u64 {
+        let t = std.tape.fresh(seed)
+        let s = draw_sample(mut t, .Small, true)
+        if s.input.len() > 3 << s.opts.window_log { overflown += 1 }
+        if s.dict.len() > 0 { with_dict += 1 }
+        if s.dict.len() > 0 && s.input.len() > 1 << s.opts.window_log { longer_than_dict += 1 }
+        if s.calls is .Cuts(cuts) { for c in cuts { if c.flush { flushes += 1 } } }
+    }
+    assert overflown > 50 && with_dict > 100 && longer_than_dict > 20 && flushes > 500
+}

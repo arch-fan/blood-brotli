@@ -1,0 +1,109 @@
+namespace brotli_encode.matches
+
+fn matches_at(data: [u8], at: u64, window: u64) -> Vec<u64> {
+    let f = Tree.new(data.len(), window, 64)
+    let out: Vec<u64> = []
+    for i in 0..at + 1 {
+        out.clear()
+        f.find(data, i, data.len(), true, mut out)
+    }
+    out
+}
+
+fn pair(len: u64, distance: u64) -> u64 { (len << 32) | distance }
+
+test "each match is longer and farther than the one before" {
+    //          0         1         2
+    //          012345678901234567890123
+    let data = "abcdefg-abcde-abc-abcdef"
+    assert matches_at(data, 18, 100) == [pair(3, 4), pair(5, 10), pair(6, 18)]
+    assert matches_at(data, 18, 17) == [pair(3, 4), pair(5, 10)]
+}
+
+test "matches overlap, and stop at the end" {
+    let data: Vec<u8> = Vec.filled(1000, 'x')
+    assert matches_at(data, 1, 100) == [pair(999, 1)]
+    assert matches_at(data, 600, 100) == [pair(400, 1)]
+    assert matches_at(data, 997, 100).len() == 0
+}
+
+/// The longest match and its smallest distance, by trying them all.
+fn slow(data: [u8], at: u64, window: u64) -> u64 {
+    let best: u64 = 0
+    let distance: u64 = 1
+    while distance <= at && distance <= window {
+        let len = common(data, at - distance, at, data.len() - at)
+        if len > best >> 32 { best = pair(len, distance) }
+        distance += 1
+    }
+    if best >> 32 >= 4 { best } else { 0 }
+}
+
+test "finds the longest match" {
+    let data: Vec<u8> = []
+    let state: u64 = 1
+    for _ in 0..3000 {
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        data.push('a' + ((state >> 60) % 3).to_u8())
+    }
+    let f = Tree.new(data.len(), 1000, 5000)
+    let out: Vec<u64> = []
+    for i in 0..data.len() - 4 {
+        out.clear()
+        f.find(data, i, data.len(), true, mut out)
+        let want = slow(data, i, 1000)
+        if want > 0 { assert out[out.len() - 1] == want }
+        for k in 1..out.len() {
+            assert out[k] >> 32 > out[k - 1] >> 32
+        }
+    }
+}
+
+test "a table has the last positions of each hash, the newest first" {
+    let data = "abcdefgh--abcdefgh--abcdefgh--abcdefgh"
+    let t = Table.new(8, 1, 5)
+    let hash = t.hash(data, 0)
+    for at in [0u64, 10, 20] {
+        assert t.hash(data, at) == hash
+        t.put(hash, at)
+    }
+    assert [t.seen(hash, 0), t.seen(hash, 1)] == [21, 11]
+    t.shift(10)
+    assert [t.seen(hash, 0), t.seen(hash, 1)] == [11, 1]
+    t.shift(10)
+    assert [t.seen(hash, 0), t.seen(hash, 1)] == [1, 0]
+}
+
+test "a tree finds the same after the data moves" {
+    let data: Vec<u8> = []
+    for i in 0..2000u64 { data.push('a' + (i * i / 7 % 5).to_u8()) }
+    let whole = Tree.new(1024, 1008, 64)
+    let moved = Tree.new(1024, 1008, 64)
+    let (a, b): (Vec<u64>, Vec<u64>) = ([], [])
+    for i in 0..2000u64 {
+        a.clear()
+        b.clear()
+        whole.find(data, i, data.len(), true, mut a)
+        if i == 1500 { moved.shift(1024) }
+        if i < 1500 { moved.find(data, i, data.len(), true, mut b) } else { moved.find(data.view_of()[1024..], i - 1024, data.len() - 1024, true, mut b) }
+        // From 1500 on, it only has what is less than a window back, as it should.
+        assert a == b
+    }
+}
+
+test "the index of a dictionary finds the longest copy, up to its end" {
+    let bytes = "abcd-abcdef-abcdefgh"
+    let i = Index.new(bytes)
+    assert i.find(bytes, "abcdefg", 0, 7, 8, 0) == pair(7, 8)
+    assert i.find(bytes, "abcdefghijkl", 0, 12, 8, 0) == pair(8, 8)
+    // It has nothing longer than that.
+    assert i.find(bytes, "abcdefghijkl", 0, 12, 8, 8) == 0
+    assert Index.new("abc").find("abc", "abcdef", 0, 6, 8, 0) == 0
+}
+
+test "the index finds where long copies start among many that start alike" {
+    let bytes: Vec<u8> = []
+    for i in 0..500u64 { bytes.push_bytes("same${i * 7919 % 1009}") }
+    let i = Index.new(bytes)
+    assert i.find(bytes, bytes.view_of()[40..], 0, bytes.len() - 40, 1, 0) == pair(bytes.len() - 40, bytes.len() - 40)
+}

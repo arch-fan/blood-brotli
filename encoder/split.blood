@@ -1,0 +1,289 @@
+/// Divides symbols into blocks with codes of their own (after the Brotli Authors' encoder; see
+/// LICENSE.brotli).
+namespace brotli_encode.core
+
+/// Consecutive symbols with one block type.
+struct Blocks {
+    types: Vec<u32>
+    lengths: Vec<u32>
+    /// How many types there are.
+    count: u64
+}
+
+/// How to look for blocks.
+@derive(Copy)
+struct Splitting {
+    /// Symbols are context * alphabet + the symbol itself: each context may get another code.
+    contexts: u64
+    alphabet: u64
+    /// Symbols per block type to start with, and most types.
+    per_type: u64
+    most: u64
+    /// Estimated bits of a block switch, times 256.
+    switch_cost: u64
+}
+
+const LITERALS: Splitting = Splitting { contexts: 1, alphabet: 256, per_type: 544, most: 64, switch_cost: 20 * 256 }
+const INSERTS: Splitting = Splitting { contexts: 1, alphabet: COMMANDS, per_type: 530, most: 48, switch_cost: 14 * 256 }
+const COPIES: Splitting = Splitting { contexts: 4, alphabet: 544, per_type: 300, most: 48, switch_cost: 14 * 256 }
+
+/// A type's own bits besides its codes, roughly: its context map and its use in the switches.
+const TYPE_BITS: u64 = 100
+/// How many symbols from anywhere each type's code is mixed with, so that it doesn't rule out
+/// those it hasn't seen yet.
+const MIXED: u64 = 20
+
+/// Finds blocks of `symbols` that are cheaper with codes of their own: starts with many types,
+/// and joins the most alike while it keeps the best division seen. `tries` is how many times it
+/// gives the symbols to the types there are, and makes their codes again.
+@overflow(wrap)
+fn split(symbols: [u16], how: Splitting, tries: u64) -> Blocks {
+    let n = symbols.len()
+    let types: Vec<u8> = Vec.filled(n, 0u8)
+    if n < 128 { return blocks_of(types) }
+    let size = how.contexts * how.alphabet
+    let count = std.num.min(n / how.per_type + 1, how.most)
+    // To start, each type gets a stretch of the data.
+    let counts: Vec<u32> = Vec.filled(count * size, 0u32)
+    for i in 0..n { counts[i * count / n * size + symbols[i].to_u64()] += 1 }
+    let whole: Vec<u32> = Vec.filled(size, 0u32)
+    for x in symbols { whole[x.to_u64()] += 1 }
+    // The place of each symbol among those present.
+    let place: Vec<u16> = Vec.filled(size, 0u16)
+    let present: Vec<u16> = []
+    for s in 0..size {
+        if whole[s] == 0 { continue }
+        place[s] = present.len().to_u16()
+        present.push(s.to_u16())
+    }
+    let places: Vec<u16> = Vec.with_capacity(n)
+    for s in symbols { places.push(place[s.to_u64()]) }
+    let best = types.clone()
+    let least = std.u64.MAX
+    while true {
+        for _ in 0..tries {
+            assign(places, present, how, whole, count, counts, mut types)
+            counts = Vec.filled(count * size, 0u32)
+            for i in 0..n { counts[types[i].to_u64() * size + symbols[i].to_u64()] += 1 }
+        }
+        let all = histograms(counts, size, how.alphabet)
+        let used: u64 = 0
+        for h in all { if !h.seen.is_empty() { used += 1 } }
+        let codes = histograms(counts, how.alphabet, how.alphabet)
+        let bits = populations(if how.contexts > 1 { joined(codes, 64, 256) } else { codes }, how.alphabet)
+        for i in 1..n { if types[i] != types[i - 1] { bits += how.switch_cost << 8 } }
+        bits += (TYPE_BITS << 16) * used
+        if bits < least {
+            least = bits
+            best = types.clone()
+        }
+        if used < 2 { break }
+        // Fewer types: half of them while there are many, then a quarter less at a time.
+        let fewer = join_alike(move all, if used > 12 { used / 2 } else { used - 1 - used / 4 }, false)
+        count = fewer.len()
+        counts = Vec.filled(count * size, 0u32)
+        for t in 0..count {
+            for s in fewer[t].seen { counts[t * size + s.to_u64()] = fewer[t].counts[s.to_u64()] }
+        }
+    }
+    blocks_of(best)
+}
+
+/// The runs of equal types, which are numbered again in order of appearance.
+fn blocks_of(types: Vec<u8>) -> Blocks {
+    let out = Blocks { types: [], lengths: [], count: 0 }
+    let number: Vec<u32> = Vec.filled(256, NEVER)
+    for i in 0..types.len() {
+        if i == 0 || types[i] != types[i - 1] {
+            let t = types[i].to_u64()
+            if number[t] == NEVER {
+                number[t] = out.count.to_u32()
+                out.count += 1
+            }
+            out.types.push(number[t])
+            out.lengths.push(0)
+        }
+        out.lengths[out.lengths.len() - 1] += 1
+    }
+    if types.is_empty() { return Blocks { types: [0], lengths: [0], count: 1 } }
+    out
+}
+
+/// Gives each symbol the type that makes it all cheapest, switches included. `present` has the
+/// symbols there are, `places` where each one of the data is in it, and `whole` how often each
+/// one comes.
+@overflow(wrap)
+fn assign(places: [u16], present: [u16], how: Splitting, whole: [u32], count: u64, counts: Vec<u32>, mut types: Vec<u8>) {
+    let size = whole.len()
+    let lanes = (count + 15) / 16 * 16
+    // What each type adds to its counts, times 64: [[MIXED]] symbols like those of its context.
+    let mixed: Vec<u32> = Vec.with_capacity(present.len())
+    let totals: Vec<u64> = Vec.filled(how.contexts, 0u64)
+    for s in present { totals[s.to_u64() / how.alphabet] += whole[s.to_u64()].to_u64() }
+    for s in present { mixed.push((64 * MIXED * whole[s.to_u64()].to_u64() / totals[s.to_u64() / how.alphabet]).to_u32()) }
+    // What each symbol costs with each of up to 64 types, in 1/256 of a bit.
+    let prices: Vec<u16> = Vec.filled(present.len() * lanes, 60000u16)
+    for t in 0..count {
+        let row = counts.view_of()[t * size..(t + 1) * size]
+        for c in mut totals { c = 0 }
+        for s in present { totals[s.to_u64() / how.alphabet] += row[s.to_u64()].to_u64() }
+        for c in mut totals { c = brotli_encode.cost.log2(64 * (c + MIXED)) }
+        for i in 0..present.len() {
+            let s = present[i].to_u64()
+            let share = 64 * row[s] + mixed[i]
+            prices[i * lanes + t] = ((totals[s / how.alphabet] - brotli_encode.cost.log2(std.num.max(share, 1).to_u64())) >> 8).to_u16()
+        }
+    }
+    // At each symbol, the codes that are better switched to than kept.
+    let switched: Vec<u64> = Vec.with_capacity(places.len())
+    match lanes {
+        16 => walk(places, prices, 16, how.switch_cost, mut types, mut switched)
+        32 => walk(places, prices, 32, how.switch_cost, mut types, mut switched)
+        _ => walk(places, prices, lanes, how.switch_cost, mut types, mut switched)
+    }
+    let i = places.len() - 1
+    let current = types[i]
+    while i > 0 {
+        i -= 1
+        if (switched[i] >> current.to_u64()) & 1 != 0 { current = types[i] }
+        types[i] = current
+    }
+}
+
+/// Finds the cheapest type to be in at each symbol, and those that cost a whole switch more.
+@inline
+@overflow(wrap)
+fn walk(places: [u16], prices: [u16], lanes: u64, switch_cost: u64, mut types: Vec<u8>, mut switched: Vec<u64>) {
+    // What the best way to end with each type costs more than the best of all.
+    let over = [0u16; 64]
+    for i in 0..places.len() {
+        let price = switch_cost
+        // Switches are cheaper early on, while the codes are not good yet.
+        if i < 2000 { price = price * (77 * 2000 + 7 * i) / 200000 }
+        let row = places[i].to_u64() * lanes
+        let least = std.simd.u16x16.splat(0xffff)
+        let at: u64 = 0
+        while at < lanes {
+            let x = std.simd.u16x16.sat_add(std.simd.u16x16.load_slice(over, at), std.simd.u16x16.load_slice(prices, row + at))
+            least = std.simd.u16x16.select(x < least, x, least)
+            std.simd.u16x16.store_slice(x, mut over, at)
+            at += 16
+        }
+        let low: u16 = 0xffff
+        for v in least.to_array() { low = std.num.min(low, v) }
+        let lows = std.simd.u16x16.splat(low)
+        let limit = std.simd.u16x16.splat(price.to_u16())
+        let equal: u64 = 0
+        let mask: u64 = 0
+        at = 0
+        while at < lanes {
+            let x = std.simd.u16x16.load_slice(over, at)
+            equal |= (x == lows).bitmask().to_u64() << at
+            let y = std.simd.u16x16.sat_sub(x, lows)
+            let far = y >= limit
+            mask |= far.bitmask().to_u64() << at
+            std.simd.u16x16.store_slice(std.simd.u16x16.select(far, limit, y), mut over, at)
+            at += 16
+        }
+        types[i] = equal.trailing_zeros().to_u8()
+        switched.push(mask)
+    }
+}
+
+/// How to look for blocks in one pass.
+@derive(Copy)
+struct QuickSplitting {
+    contexts: u64
+    alphabet: u64
+    /// The shortest block.
+    least: u64
+    /// Bits that a new code has to save.
+    worth: u64
+}
+
+/// Most contexts that literals are told apart by.
+const QUICK_CONTEXTS: u64 = 8
+const QUICK_LITERALS: QuickSplitting = QuickSplitting { contexts: 1, alphabet: 256, least: 512, worth: 400 }
+const QUICK_INSERTS: QuickSplitting = QuickSplitting { contexts: 1, alphabet: COMMANDS, least: 1024, worth: 500 }
+const QUICK_COPIES: QuickSplitting = QuickSplitting { contexts: 1, alphabet: 64, least: 512, worth: 100 }
+
+/// Blocks, and how often each type has each symbol.
+struct Divided {
+    blocks: Blocks
+    counts: Vec<u32>
+}
+
+/// Finds blocks of `symbols` in one pass: each stretch goes on with the code of the one before,
+/// or goes back to the one before that, or takes a new one.
+@overflow(wrap)
+fn split_quick(symbols: [u16], how: QuickSplitting) -> Divided {
+    let size = how.contexts * how.alphabet
+    let n = symbols.len()
+    let blocks = Blocks { types: [0], lengths: [0], count: 1 }
+    let counts: Vec<u32> = Vec.filled(size, 0u32)
+    let totals: Vec<u32> = Vec.filled(how.contexts, 0u32)
+    let most = 256 / how.contexts
+    // The stretch's own counts, and which symbols it has.
+    let own: Vec<u32> = Vec.filled(size, 0u32)
+    let own_totals: Vec<u32> = Vec.filled(how.contexts, 0u32)
+    let seen: Vec<u16> = Vec.with_capacity(how.least)
+    let current: u64 = 0
+    let last: u64 = 0
+    let length = how.least
+    let kept: u64 = 0
+    let at: u64 = 0
+    while at < n {
+        // What is left at the end goes with the last stretch if it's short.
+        let end = if n - at < length + how.least / 2 { n } else { at + length }
+        seen.clear()
+        for s in symbols[at..end] {
+            if own[s.to_u64()] == 0 { seen.push(s) }
+            own[s.to_u64()] += 1
+            own_totals[s.to_u64() / how.alphabet] += 1
+        }
+        // What it takes to use the code of each of the last two types: how much worse that
+        // makes them both than with codes of their own.
+        let grown = [0u64; 2]
+        for k in 0..2u64 {
+            let t = if k == 0 { current } else { last }
+            let bits: u64 = 0
+            for c in 0..how.contexts { bits += lost(own_totals[c], totals[t * how.contexts + c]) }
+            for s in seen { bits -= lost(own[s.to_u64()], counts[t * size + s.to_u64()]) }
+            // Rounding may leave it a little under 0.
+            grown[k] = if bits >> 63 == 1 { 0 } else { bits >> 16 }
+        }
+        let kind = current
+        if at > 0 {
+            if grown[0] > how.worth && grown[1] > how.worth && blocks.count < most {
+                kind = blocks.count
+                blocks.count += 1
+                for _ in 0..size { counts.push(0) }
+                for _ in 0..how.contexts { totals.push(0) }
+            } else if grown[1] + 20 < grown[0] {
+                kind = last
+            }
+        }
+        if kind != current {
+            last = current
+            current = kind
+            blocks.types.push(kind.to_u32())
+            blocks.lengths.push(0)
+            kept = 0
+            length = how.least
+        } else {
+            kept += 1
+            if kept > 1 { length += how.least }
+        }
+        blocks.lengths[blocks.lengths.len() - 1] += (end - at).to_u32()
+        for s in seen {
+            counts[kind * size + s.to_u64()] += own[s.to_u64()]
+            own[s.to_u64()] = 0
+        }
+        for c in 0..how.contexts {
+            totals[kind * how.contexts + c] += own_totals[c]
+            own_totals[c] = 0
+        }
+        at = end
+    }
+    Divided { blocks, counts }
+}

@@ -1,0 +1,233 @@
+/// Runs one case. What the encoder writes goes through two decoders: the `brotli` package that
+/// comes with Blood, and Google's command line tool.
+namespace conformance
+
+/// What a process needs to run cases.
+pub struct Lab {
+    /// Its own files start with this path.
+    priv scratch: str
+    priv corpus: Option<zip.Archive>
+}
+
+pub fn Lab.new(scratch: str) -> Lab { Lab { scratch: scratch.clone(), corpus: .None } }
+
+pub fn run_case(mut lab: Lab, c: Case) needs { std.sys.Fs, std.sys.Process } fails { Failed } {
+    match c.job {
+        .Encode(work) => run_encode(mut lab, work)?
+        .Go(which) => run_go(lab, which)?
+        .Random { seed, size } => {
+            // Seeds of different sizes give unrelated samples.
+            let t = std.tape.fresh(seed * 4 + match size { .Tiny => 0, .Small => 1, .Medium => 2, .Large => 3 })
+            let s = draw_sample(mut t, size, true)
+            let e = encode(s.input, s.dict, s.opts, s.calls)?
+            check_encoded(lab, e, s.input, s.dict, s.opts.window_log) catch { Failed { why } => fail Failed { why: "$why; ${describe(s)}" } }
+        }
+        .Memory { opts, dict, warm_up, more } => check_memory(opts, dict, warm_up, more)?
+        .Testdata { stream, want } => check_decoders(lab, read_file("tests/testdata/$stream")?, .Some(read_file("tests/testdata/$want")?))?
+        .Synth(synth) => check_decoders(lab, synth.stream, synth.want)?
+        .Bundle { zip, index, fuzz } => {
+            let archive = open_zip(zip)?
+            let result = try official_decode(unzip(archive, index)?, brotli.DEFAULT_MAX_OUT)
+            if fuzz { return }
+            let name = archive.entries()[index].path.clone()
+            match result {
+                .Err(e) => fail Failed { why: e.why.clone() }
+                .Ok(data) => {
+                    let want: Vec<u8> = []
+                    let _ = want.push_hex_decoded(name[..name.find(".") ?? name.len()]) catch { _ => fail Failed { why: "no CRC-64 in the name" } }
+                    let got: Vec<u8> = []
+                    let crc = crc64(data)
+                    for i in 0..8u64 { got.push((crc >> (56 - 8 * i)).to_u8()) }
+                    if got != want { fail Failed { why: "another CRC-64" } }
+                }
+            }
+        }
+    }
+}
+
+priv fn run_encode(mut lab: Lab, work: Encode) needs { std.sys.Fs, std.sys.Process } fails { Failed } {
+    let input = load_input(mut lab, work.input)?
+    let dict: Vec<u8> = if work.dict is .Some(source) { load_input(mut lab, source)? } else { [] }
+    let e = encode(input, dict, work.opts, work.calls)?
+    let size = e.stream.len()
+    match work.size {
+        .Any => {}
+        .Exactly(n) => if size != n { fail Failed { why: "$size bytes, and must be $n" } }
+        .AtMost(n) => if size > n { fail Failed { why: "$size bytes, and must be $n at most" } }
+        .LikeWhole => {
+            let whole = encode(input, dict, work.opts, .Whole)?.stream.len()
+            if size > whole + whole / 15 + 100 { fail Failed { why: "$size bytes, and $whole at once" } }
+        }
+    }
+    check_encoded(lab, e, input, dict, work.opts.window_log)?
+}
+
+/// What an encoder wrote, and where it was after each flush.
+pub struct Encoded { pub stream: Vec<u8>, pub flushes: Vec<Flushed> }
+
+/// The first `written` bytes of the stream must have the first `read` bytes of the input.
+@derive(Copy)
+pub struct Flushed { pub written: u64, pub read: u64 }
+
+/// Compresses `input` with the calls of `calls`.
+priv fn encode(input: [u8], dict: [u8], opts: brotli_encode.EncodeOptions, calls: Calls) -> Encoded fails { Failed } {
+    let stream: Vec<u8> = []
+    let flushes: Vec<Flushed> = []
+    let d = brotli_encode.Dict.raw_content(dict)
+    // Emptied before each call, as the caller may do.
+    let piece: Vec<u8> = []
+    try {
+        if calls is .Whole {
+            stream = if dict.len() == 0 { brotli_encode.compress_with_options(input, opts)? } else { brotli_encode.compress_with_dict_options(input, d, opts)? }
+            return Encoded { stream, flushes }
+        }
+        let e = if dict.len() == 0 { brotli_encode.Encoder.with_options(opts)? } else { brotli_encode.Encoder.with_dict(opts, d)? }
+        let at: u64 = 0
+        let i: u64 = 0
+        loop {
+            let cut = match calls {
+                .Whole => break
+                .Push { size, flush } => {
+                    if at == input.len() { break }
+                    Cut { size, flush }
+                }
+                .Cuts(cuts) => {
+                    if i > cuts.len() { break }
+                    if i < cuts.len() { cuts[i] } else { Cut { size: input.len(), flush: false } }
+                }
+            }
+            let end = at + std.num.min(cut.size, input.len() - at)
+            piece.clear()
+            e.push(input[at..end], mut piece)?
+            stream.push_bytes(piece)
+            at = end
+            i += 1
+            if cut.flush {
+                piece.clear()
+                e.flush(mut piece)?
+                stream.push_bytes(piece)
+                flushes.push(Flushed { written: stream.len(), read: at })
+            }
+        }
+        piece.clear()
+        e.finish(mut piece)?
+        stream.push_bytes(piece)
+    } catch { e => fail Failed { why: "the encoder: $e" } }
+    Encoded { stream, flushes }
+}
+
+/// `stream`, which stops after a flush, with an empty last meta-block to end it.
+priv fn ended(stream: [u8]) -> Vec<u8> {
+    let out = stream.to_vec()
+    out.push(3)
+    out
+}
+
+/// Checks the stream, and what there was of it after each flush.
+priv fn check_encoded(lab: Lab, e: Encoded, input: [u8], dict: [u8], window_log: u64) needs { std.sys.Fs, std.sys.Process } fails { Failed } {
+    for f in e.flushes {
+        check_stream(lab, ended(e.stream.view_of()[..f.written]), input[..f.read], dict, window_log) catch { Failed { why } => fail Failed { why: "after a flush at ${f.read}: $why" } }
+    }
+    check_stream(lab, e.stream, input, dict, window_log)?
+}
+
+/// Checks that `stream` is `input` for both decoders, and that it asks for no more window than it may.
+priv fn check_stream(lab: Lab, stream: [u8], input: [u8], dict: [u8], window_log: u64) needs { std.sys.Fs, std.sys.Process } fails { Failed } {
+    let declared = declared_window(stream)
+    if declared > window_log { fail Failed { why: "declares a window of $declared bits, over $window_log" } }
+    // The package has no dictionaries.
+    if dict.len() == 0 { check_same("brotli package", official_decode(stream, input.len())?, input)? }
+    check_same("brotli-ref", google_decode(lab, stream, dict, input.len())?, input)?
+}
+
+priv fn check_same(decoder: str, got: [u8], want: [u8]) fails { Failed } {
+    if got == want { return }
+    let at: u64 = 0
+    while at < got.len() && at < want.len() && got[at] == want[at] { at += 1 }
+    fail Failed { why: "$decoder: ${got.len()} bytes, different from the ${want.len()} of the input from $at on" }
+}
+
+/// Checks that both decoders get `want` from `stream`, or that both refuse it.
+priv fn check_decoders(lab: Lab, stream: [u8], want: Option<Vec<u8>>) needs { std.sys.Fs, std.sys.Process } fails { Failed } {
+    match want {
+        .Some(data) => {
+            // First Google's, to know that the case itself is right.
+            check_same("brotli-ref", google_decode(lab, stream, [], data.len())?, data)?
+            check_same("brotli package", official_decode(stream, data.len())?, data)?
+        }
+        .None => {
+            if (try google_decode(lab, stream, [], brotli.DEFAULT_MAX_OUT)).is_ok() { fail Failed { why: "brotli-ref: takes a wrong stream" } }
+            if (try official_decode(stream, brotli.DEFAULT_MAX_OUT)).is_ok() { fail Failed { why: "brotli package: takes a wrong stream" } }
+        }
+    }
+}
+
+priv fn official_decode(stream: [u8], max_out: u64) -> Vec<u8> fails { Failed } {
+    brotli.decompress(stream, max_out) catch { e => fail Failed { why: "brotli package: $e" } }
+}
+
+priv fn google_decode(lab: Lab, stream: [u8], dict: [u8], max_out: u64) -> Vec<u8> needs { std.sys.Fs, std.sys.Process } fails { Failed } {
+    let stream_file = "${lab.scratch}.br"
+    write_file(stream_file, stream)?
+    let cmd = std.sys.command("target/brotli-ref")
+    cmd.args = ["--decompress", "--stdout"]
+    if dict.len() > 0 {
+        let dict_file = "${lab.scratch}.dict"
+        write_file(dict_file, dict)?
+        cmd.args.push("--dictionary=$dict_file")
+    }
+    cmd.args.push(stream_file)
+    let out = std.sys.run_bytes(cmd, max_out + 1) catch { e => fail Failed { why: "brotli-ref: $e" } }
+    if out.truncated { fail Failed { why: "brotli-ref: more than $max_out bytes" } }
+    if !(out.status is .Code { code: 0 }) { fail Failed { why: "brotli-ref: ${std.text.from_utf8_lossy(out.stderr).trim()}" } }
+    out.stdout
+}
+
+/// The window of the header of a stream (RFC 7932, section 9.1).
+priv fn declared_window(stream: [u8]) -> u64 {
+    if stream.len() == 0 { return 0 }
+    let bits = stream[0].to_u64()
+    if bits & 1 == 0 { return 16 }
+    if bits >> 1 & 7 != 0 { return 17 + (bits >> 1 & 7) }
+    match bits >> 4 & 7 { 0 => 17, n => 8 + n }
+}
+
+/// Checks that an encoder that takes `more` bytes after `warm_up` does not hold on to more memory.
+priv fn check_memory(opts: brotli_encode.EncodeOptions, dict: bool, warm_up: u64, more: u64) fails { Failed } {
+    // The same data again and again, longer than the window for the encoder not to notice. New data
+    // may need larger buffers at any time, and here only what the encoder keeps makes it grow.
+    let piece = mixed_bytes(((1 << opts.window_log >> 20) + 1) << 20, opts.window_log)
+    let d = if dict { brotli_encode.Dict.raw_content(piece[..100000]) } else { brotli_encode.Dict.raw_content([]) }
+    let e = brotli_encode.Encoder.with_dict(opts, d) catch { e => fail Failed { why: "$e" } }
+    let out: Vec<u8> = []
+    let total: u64 = 0
+    let (before, after) = (0u64, 0u64)
+    try {
+        while total < warm_up + more {
+            if before == 0 && total >= warm_up { before = std.perf.rss_bytes() ?? 0 }
+            let at: u64 = 0
+            while at < piece.len() {
+                out.clear()
+                e.push(piece[at..std.num.min(at + 65536, piece.len())], mut out)?
+                at += 65536
+            }
+            total += piece.len()
+        }
+        // Before the end, because Blood frees the encoder after its last use.
+        after = std.perf.rss_bytes() ?? 0
+        out.clear()
+        e.finish(mut out)?
+    } catch { e => fail Failed { why: "$e" } }
+    if before == 0 || after == 0 { fail Failed { why: "the system does not say how much memory there is in use" } }
+    // It does not grow at all, but for what the allocator does.
+    if after > before + (256 << 10) { fail Failed { why: "from ${before >> 10} to ${after >> 10} KiB with ${more >> 10} KiB more of input" } }
+}
+
+priv fn describe(s: Sample) -> str {
+    let calls = match s.calls {
+        .Whole => "at once"
+        .Push { .. } => "in pieces"
+        .Cuts(cuts) => std.text.join([if c.flush { "${c.size}F" } else { "${c.size}" } for c in cuts], " ")
+    }
+    "${s.opts}, ${s.input.len()} bytes, dictionary of ${s.dict.len()}, $calls"
+}

@@ -1,0 +1,291 @@
+/// Estimates what codes cost, and joins those that are cheaper together (after the Brotli
+/// Authors' encoder; see LICENSE.brotli).
+namespace brotli_encode.core
+
+const HALF_BIT: u64 = 1 << 15
+
+/// Bits, times 2^16, of a message with these counts and of its code.
+@overflow(wrap)
+fn population(counts: [u32]) -> u64 {
+    let total: u64 = 0
+    for c in counts { total += c.to_u64() }
+    if total == 0 { return 0 }
+    let all = brotli_encode.cost.log2(total)
+    let bits: u64 = 0
+    let present: u64 = 0
+    let zeros: u64 = 0
+    let deepest: u64 = 1
+    let depths = [0u32; 18]
+    for c in counts {
+        if c == 0 {
+            zeros += 1
+            continue
+        }
+        if zeros > 0 {
+            bits += zeros_cost(zeros, mut depths)
+            zeros = 0
+        }
+        let cost = all - brotli_encode.cost.log2(c.to_u64())
+        bits += c.to_u64() * cost
+        let depth = std.num.min((cost + HALF_BIT) >> 16, 15)
+        deepest = std.num.max(deepest, depth)
+        depths[depth] += 1
+        present += 1
+    }
+    if present <= 4 { return few(counts, total, present) << 16 }
+    bits + ((18 + 2 * deepest) << 16) + brotli_encode.cost.entropy(depths)
+}
+
+/// The extra bits for a run of absent symbols, whose code lengths go to `depths`.
+@inline
+@overflow(wrap)
+fn zeros_cost(zeros: u64, mut depths: [u32]) -> u64 {
+    if zeros < 3 {
+        depths[0] += zeros.to_u32()
+        return 0
+    }
+    let left = zeros - 2
+    let bits: u64 = 0
+    while left > 0 {
+        depths[17] += 1
+        bits += 3 << 16
+        left >>= 3
+    }
+    bits
+}
+
+/// [[population]] for up to four symbols, which have shorter codes.
+@cold
+@overflow(wrap)
+fn few(counts: [u32], total: u64, present: u64) -> u64 {
+    let most: u64 = 0
+    for c in counts { most = std.num.max(most, c.to_u64()) }
+    match present {
+        1 => 12
+        2 => 20 + total
+        3 => 28 + 2 * total - most
+        _ => {
+            // Lengths of 2, 2, 2, 2 or of 1, 2, 3, 3.
+            let second: u64 = 0
+            let seen = false
+            for c in counts {
+                if c.to_u64() == most && !seen { seen = true } else { second = std.num.max(second, c.to_u64()) }
+            }
+            37 + std.num.min(2 * total, 3 * total - 2 * most - second)
+        }
+    }
+}
+
+/// [[population]] of each histogram of `size` counts, together.
+fn populations(all: Vec<Histogram>, size: u64) -> u64 {
+    let bits: u64 = 0
+    for h in all {
+        if h.seen.is_empty() { continue }
+        for from in 0..h.totals.len() { bits += population(h.counts.view_of()[from * size..(from + 1) * size]) }
+    }
+    bits
+}
+
+/// Which histograms share a code.
+struct Groups {
+    /// Each histogram's group, numbered in order of appearance.
+    group: Vec<u32>
+    count: u64
+    /// The groups' counts.
+    counts: Vec<u32>
+}
+
+/// The histogram of each `size` counts.
+fn histograms(counts: Vec<u32>, size: u64, part: u64) -> Vec<Histogram> {
+    Vec.from_fn(counts.len() / size) { i => Histogram.new(counts.view_of()[i * size..(i + 1) * size], part) }
+}
+
+/// Joins histograms while that saves bits, and to have at most `most`. All pairs are too many, so
+/// it does it first within groups of `near`, and then with what is left.
+fn joined(all: Vec<Histogram>, near: u64, most: u64) -> Vec<Histogram> {
+    let left: Vec<Histogram> = []
+    let some: Vec<Histogram> = []
+    let several = false
+    for i in 0..all.len() {
+        some.push(all[i].clone())
+        if some.len() == near || i == all.len() - 1 {
+            several = several || !left.is_empty()
+            left.append_move(move join_alike(some, near, true))
+            some = []
+        }
+    }
+    if several || left.len() > most { left = join_alike(left, most, true) }
+    left
+}
+
+/// Joins histograms of `size` counts while that saves bits, and to have at most `most` groups. See
+/// [[joined]] for `near`.
+fn join(counts: Vec<u32>, size: u64, near: u64, most: u64) -> Groups {
+    let n = counts.len() / size
+    let own = histograms(counts, size, size)
+    let left = joined(own, near, most)
+    // Each histogram may be better off in another group now. Empty ones follow the one before.
+    let number: Vec<u32> = Vec.filled(left.len() + 1, NEVER)
+    let out = Groups { group: Vec.with_capacity(n), count: 0, counts: [] }
+    let best: u64 = 0
+    for i in 0..n {
+        if !own[i].seen.is_empty() && left.len() > 1 {
+            let least = std.i64.MAX
+            for g in 0..left.len() {
+                let bits = own[i].added(left[g])
+                if bits < least || (bits == least && g == best) {
+                    least = bits
+                    best = g
+                }
+            }
+        }
+        if number[best] == NEVER {
+            number[best] = out.count.to_u32()
+            out.count += 1
+            for _ in 0..size { out.counts.push(0) }
+        }
+        out.group.push(number[best])
+        for s in own[i].seen { out.counts[number[best].to_u64() * size + s.to_u64()] += own[i].counts[s.to_u64()] }
+    }
+    out
+}
+
+/// How often each symbol comes.
+struct Histogram {
+    /// Nothing if there are no symbols.
+    counts: Vec<u32>
+    /// The symbols that it has.
+    seen: Vec<u16>
+    /// How many symbols each context has.
+    totals: Vec<u32>
+    /// How many histograms it stands for.
+    weight: u64
+}
+
+/// A histogram of `counts`, with `part` of them for each context.
+@overflow(wrap)
+fn Histogram.new(counts: [u32], part: u64) -> Histogram {
+    let h = Histogram { counts: [], seen: [], totals: Vec.filled(counts.len() / part, 0u32), weight: 1 }
+    let at: u64 = 0
+    while at < counts.len() {
+        // Most of them often are 0.
+        if at + 8 <= counts.len() && (std.simd.u32x8.load_slice(counts, at) == std.simd.u32x8.splat(0)).bitmask() == 255 {
+            at += 8
+            continue
+        }
+        let end = std.num.min(at + 8, counts.len())
+        while at < end {
+            if counts[at] > 0 {
+                h.seen.push(at.to_u16())
+                h.totals[at / part] += counts[at]
+            }
+            at += 1
+        }
+    }
+    if !h.seen.is_empty() { h.counts = counts.to_vec() }
+    h
+}
+
+/// About how many bits, times 2^16, joining the two adds: negative when it saves.
+@overflow(wrap)
+fn Histogram.added(a: Histogram, b: Histogram) -> i64 {
+    if a.seen.len() > b.seen.len() { return b.added(a) }
+    let bits: u64 = 0
+    for c in 0..a.totals.len() { bits += lost(a.totals[c], b.totals[c]) }
+    let own = a.counts.view_of()
+    let other = b.counts.view_of()
+    if other.len() < own.len() { return 0 }
+    let shared: u64 = 0
+    for s in a.seen {
+        let k = s.to_u64()
+        if k >= own.len() || other[k] == 0 { continue }
+        bits -= lost(own[k], other[k])
+        shared += 1
+    }
+    let codes = code_bits(a.seen.len() + b.seen.len() - shared) - code_bits(a.seen.len()) - code_bits(b.seen.len())
+    (bits + (codes << 16)).to_i64()
+}
+
+/// About how many bits a code for `present` symbols takes.
+@inline
+@overflow(wrap)
+fn code_bits(present: u64) -> u64 { if present <= 4 { 4 + 8 * present } else { 60 + 4 * present } }
+
+/// How much n log n grows from the parts to their sum.
+@inline(always)
+@overflow(wrap)
+fn lost(a: u32, b: u32) -> u64 {
+    let (x, y) = (a.to_u64(), b.to_u64())
+    brotli_encode.cost.n_log2(x + y) - brotli_encode.cost.n_log2(x) - brotli_encode.cost.n_log2(y)
+}
+
+/// Adds the counts of `b`.
+@overflow(wrap)
+fn Histogram.absorb(mut a: Histogram, b: Histogram) {
+    for s in b.seen {
+        if a.counts[s.to_u64()] == 0 { a.seen.push(s) }
+        a.counts[s.to_u64()] += b.counts[s.to_u64()]
+    }
+    for c in 0..a.totals.len() { a.totals[c] += b.totals[c] }
+    a.weight += b.weight
+}
+
+/// Joins the pair that saves the most until `most` are left, and `further` while any saves.
+@overflow(wrap)
+fn join_alike(move some: Vec<Histogram>, most: u64, further: bool) -> Vec<Histogram> {
+    let all: Vec<Histogram> = []
+    for h in move some { if !h.seen.is_empty() { all.push(move h) } }
+    let n = all.len()
+    // What joining each one with each later one adds.
+    let added: Vec<i64> = Vec.filled(n * n, std.i64.MAX)
+    // For each one, the best of those.
+    let best: Vec<u64> = Vec.filled(n, 0u64)
+    for a in 0..n {
+        for b in a + 1..n { added[a * n + b] = all[a].difference(all[b]) }
+        best[a] = best_in(added.view_of()[a * n..(a + 1) * n])
+    }
+    let left = n
+    while left > 1 {
+        let a: u64 = 0
+        for i in 1..n { if added[i * n + best[i]] < added[a * n + best[a]] { a = i } }
+        if left <= most && (!further || added[a * n + best[a]] >= 0) { break }
+        let b = best[a]
+        let gone = all[b].clone()
+        all[a].absorb(gone)
+        all[b].seen = []
+        left -= 1
+        for i in 0..n {
+            if all[i].seen.is_empty() || i == a { continue }
+            if i < b { added[i * n + b] = std.i64.MAX }
+            let pair = if i < a { i * n + a } else { a * n + i }
+            added[pair] = all[a].difference(all[i])
+            if i > a {
+                if best[i] == b { best[i] = best_in(added.view_of()[i * n..(i + 1) * n]) }
+            } else if best[i] == a || best[i] == b {
+                best[i] = best_in(added.view_of()[i * n..(i + 1) * n])
+            } else if added[pair] < added[i * n + best[i]] {
+                best[i] = a
+            }
+        }
+        for i in b + 1..n { added[b * n + i] = std.i64.MAX }
+        added[a * n + b] = std.i64.MAX
+        best[a] = best_in(added.view_of()[a * n..(a + 1) * n])
+    }
+    let out: Vec<Histogram> = []
+    for h in move all { if !h.seen.is_empty() { out.push(move h) } }
+    out
+}
+
+/// What joining the two adds, with an estimate for the numbers of the groups.
+@overflow(wrap)
+fn Histogram.difference(a: Histogram, b: Histogram) -> i64 {
+    let (x, y) = (a.weight, b.weight)
+    let numbers = (x + y) * brotli_encode.cost.log2(x + y) - x * brotli_encode.cost.log2(x) - y * brotli_encode.cost.log2(y)
+    a.added(b) - (numbers / 2).to_i64()
+}
+
+fn best_in(row: [i64]) -> u64 {
+    let best: u64 = 0
+    for i in 1..row.len() { if row[i] < row[best] { best = i } }
+    best
+}

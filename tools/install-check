@@ -1,0 +1,28 @@
+#!/bin/sh
+# Installs the last commit from Git in an empty project, as whoever uses the package does, and
+# compresses with it. A tag is all it takes to publish, so this has to work before there is one.
+set -eu
+root=$(cd "$(dirname "$0")/.." && pwd)
+app=$(mktemp -d)
+trap 'rm -rf "$app"' EXIT
+cd "$app"
+
+cat >package.blood <<'EOF'
+Package {
+    name: "app"
+    entry: "app.main"
+    caps: []
+}
+EOF
+cat >main.blood <<'EOF'
+namespace app
+
+pub fn main() -> u8 {
+    let text = "to be, or not to be, or to be, or not to be"
+    if brotli_encode.compress(text).len() < text.len() { 0 } else { 1 }
+}
+EOF
+"$root/tools/blood" pkg add "file://$root" --rev="$(git -C "$root" rev-parse HEAD)" --name=brotli_encode
+# With a store of its own: the one of tools/blood belongs to this repository.
+"$root/tools/blood" --db "$app/.store" run app.main
+echo "ok: installed and compressed"

@@ -1,0 +1,109 @@
+/// Level 1: takes the first copy that it finds.
+namespace brotli_encode.core
+
+/// Copies are at least this long, and only so much is hashed.
+const SWIFT_LEAST: u64 = 5
+
+@inline(always)
+@overflow(wrap)
+fn swift_alike(a: u64, b: u64) -> bool { (a ^ b) << 24 == 0 }
+
+@inline(always)
+@overflow(wrap)
+fn swift_length(data: [u8], back: u64, at: u64) -> u64 {
+    let diff = std.bytes.load_u64_le(data, back + SWIFT_LEAST) ^ std.bytes.load_u64_le(data, at + SWIFT_LEAST)
+    if diff != 0 { return SWIFT_LEAST + (diff.trailing_zeros() >> 3) }
+    swift_longer(data, back, at)
+}
+
+@inline(never)
+@overflow(wrap)
+fn swift_longer(data: [u8], back: u64, at: u64) -> u64 {
+    SWIFT_LEAST + 8 + brotli_encode.matches.common_after(data, back + SWIFT_LEAST + 8, at + SWIFT_LEAST + 8)
+}
+
+/// Where the last position of these five bytes is in the slab.
+@inline(always)
+@overflow(wrap)
+fn swift_slot(word: u64, bits: u64) -> u64 { TABLE + (mixed(word, SWIFT_LEAST) >> (64 - bits)) }
+
+/// As [[search_ops]].
+@inline(never)
+@overflow(wrap)
+fn swift_ops(data: [u8], reach: u64, bits: u64, mut slab: [u32], mut room: [u8], mut run: Run) {
+    let size = data.len()
+    if size < 4 * MARGIN || slab.len() < TABLE + (1 << bits) { return }
+    let end = size - MARGIN
+    let last = run.recent[0].to_u64()
+    let start = run.at
+    let n = run.ops
+    let taken = run.literals
+    let at = std.num.max(start, 1)
+    while at <= end {
+        // Looks at every position, and after 32 misses at every other one, and so on.
+        let distance: u64 = 0
+        let misses: u64 = 32
+        let next = at
+        let word = std.bytes.load_u64_le(data, next)
+        while true {
+            at = next
+            let here = word
+            next = at + (misses >> 5)
+            misses += 1
+            if next > end { break }
+            word = std.bytes.load_u64_le(data, next)
+            let slot = swift_slot(here, bits)
+            let seen_at = slab[slot].to_u64()
+            slab[slot] = at.to_u32()
+            // Wraps to a very large one if there isn't so much before.
+            let back = at - last
+            if back <= end && swift_alike(std.bytes.load_u64_le(data, back), here) {
+                distance = last
+                break
+            }
+            if swift_alike(std.bytes.load_u64_le(data, seen_at), here) && at - seen_at - 1 < reach {
+                distance = at - seen_at
+                break
+            }
+        }
+        if distance == 0 { break }
+        // It may start before: not all positions are in the table.
+        while at > start && at > distance && data[at - 1] == data[at - distance - 1] { at -= 1 }
+        let insert = at - start
+        take_literals(data, start, insert, mut room, taken)
+        taken += insert
+        // Right after a copy there often is another one, from another distance.
+        while true {
+            let within = std.bytes.load_u64_le(data, at)
+            slab[swift_slot(within >> 8, bits)] = (at + 1).to_u32()
+            slab[swift_slot(within >> 16, bits)] = (at + 2).to_u32()
+            let len = swift_length(data, at - distance, at)
+            let op = Op.new(insert, len, distance == last, distance_symbol(distance))
+            op.keep(mut room, n)
+            n += 1
+            slab[OPS_SEEN + op.command()] += 1
+            slab[OPS_FAR_SEEN + (op.far() & 63)] += 1
+            last = distance
+            at += len
+            start = at
+            if at > end { break }
+            let around = std.bytes.load_u64_le(data, at - 3)
+            slab[swift_slot(around, bits)] = (at - 3).to_u32()
+            slab[swift_slot(around >> 8, bits)] = (at - 2).to_u32()
+            slab[swift_slot(around >> 16, bits)] = (at - 1).to_u32()
+            let slot = swift_slot(around >> 24, bits)
+            let seen_at = slab[slot].to_u64()
+            slab[slot] = at.to_u32()
+            if !swift_alike(std.bytes.load_u64_le(data, seen_at), around >> 24) || at - seen_at - 1 >= reach {
+                at += 1
+                break
+            }
+            distance = at - seen_at
+            insert = 0
+        }
+    }
+    run.at = start
+    run.ops = n
+    run.literals = taken
+    run.recent[0] = last.to_u32()
+}

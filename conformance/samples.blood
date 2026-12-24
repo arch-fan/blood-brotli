@@ -1,0 +1,153 @@
+/// Random inputs, dictionaries, options and calls, drawn from a tape: the same draws, the same
+/// sample. They aim at where encoders break, such as copies from the edge of the window.
+namespace conformance
+
+pub struct Sample {
+    pub input: Vec<u8>
+    /// Empty for none.
+    pub dict: Vec<u8>
+    pub opts: brotli_encode.EncodeOptions
+    pub calls: Calls
+}
+
+@derive(Copy, Eq)
+pub enum SampleSize { Tiny, Small, Medium, Large }
+
+/// Words of the static dictionary, changed in some of the ways it can transform them, and others.
+const WORDS: [str; 40] = [
+    "time", "the ", " the ", "The ", "TIME", "content", "description", "Description", "government",
+    "international", " of the ", "ing ", "function", "return", "http://www.", ".com/", "charset=\"utf-8\"",
+    "left", "down", "life", "university", " University,", "javascript", "<div class=\"", "</div>", "\n\t",
+    "xylograph", "brotli", "Blood", "zyx", "0", "17", "2026", "3.14159", "ñandú", "Москва", "日本語", ", ", ".", " ",
+]
+
+pub fn draw_sample(mut t: std.Tape, size: SampleSize, with_dict: bool) -> Sample {
+    let level = t.uint_span(0, 11).to_u8()
+    // Half of the windows are small, to overflow them often.
+    let window_log = if t.bool() { t.uint_span(10, 24) } else { t.uint_span(10, 12) }
+    let limit: u64 = match size { .Tiny => 1500, .Small => 20000, .Medium => 200000, .Large => 1500000 }
+    let dict: Vec<u8> = []
+    if with_dict && t.pick(3) == 0 {
+        let len = draw_len(mut t, std.num.min(limit, 100000))
+        draw_bytes(mut t, len, window_log, [], mut dict)
+    }
+    let input: Vec<u8> = []
+    let len = draw_len(mut t, limit)
+    draw_bytes(mut t, len, window_log, dict, mut input)
+    let calls = draw_calls(mut t, input.len())
+    Sample { input, dict, opts: .{ level, window_log }, calls }
+}
+
+/// `len` bytes of everything that a sample can hold, always the same.
+pub fn mixed_bytes(len: u64, window_log: u64) -> Vec<u8> {
+    let t = std.tape.fresh(len + window_log)
+    let out: Vec<u8> = Vec.with_capacity(len)
+    draw_bytes(mut t, len, window_log, [], mut out)
+    out
+}
+
+/// From 0 to `max`, and often tiny.
+priv fn draw_len(mut t: std.Tape, max: u64) -> u64 {
+    let top: u64 = match t.pick(5) { 0 => max, 1 => max, 2 => 2000, 3 => 60, _ => 6 }
+    t.uint_span(0, std.num.min(top, max))
+}
+
+priv fn draw_calls(mut t: std.Tape, len: u64) -> Calls {
+    if t.pick(4) == 0 { return .Whole }
+    let cuts: Vec<Cut> = []
+    for _ in 0..t.pick(12) { cuts.push(Cut { size: draw_len(mut t, len), flush: t.bool() }) }
+    .Cuts(move cuts)
+}
+
+/// Adds segments of different kinds of data to `out` until it holds `len` bytes.
+priv fn draw_bytes(mut t: std.Tape, len: u64, window_log: u64, dict: [u8], mut out: Vec<u8>) {
+    while out.len() < len {
+        let size = std.num.min(draw_len(mut t, std.num.max(len / 2, 64)) + 1, len - out.len())
+        let rng = std.rand.seeded(t.pick(1 << 32))
+        match t.pick(9) {
+            0 => push_words(mut out, size, mut rng)
+            1 => push_repeated(mut out, size, 1, mut rng)
+            2 => push_repeated(mut out, size, t.uint_span(2, 300), mut rng)
+            3 => push_noise(mut out, size, 256, mut rng)
+            4 => push_noise(mut out, size, t.uint_span(2, 20), mut rng)
+            5 => push_table(mut out, size, t.uint_span(2, 9), mut rng)
+            6 => if dict.len() > 0 {
+                // From near its start or its end, to go over them.
+                let from = if t.bool() { t.uint_span(0, dict.len() - 1) } else { dict.len() - 1 - t.uint_span(0, std.num.min(dict.len() - 1, 40)) }
+                out.push_bytes(dict[from..std.num.min(from + size, dict.len())])
+            } else { push_words(mut out, size, mut rng) }
+            _ => push_copy(mut out, size, draw_distance(mut t, out.len(), window_log))
+        }
+    }
+}
+
+/// A distance to copy from, or 0 when there is nothing behind.
+priv fn draw_distance(mut t: std.Tape, behind: u64, window_log: u64) -> u64 {
+    if behind == 0 { return 0 }
+    // The farthest that a copy can reach, and a few bytes more and less.
+    let edge = (1 << window_log) - 16
+    let distance = match t.pick(3) {
+        0 => t.uint_span(1, 20)
+        1 => edge - 4 + t.uint_span(0, 24)
+        _ => t.uint_span(1, behind)
+    }
+    std.num.min(distance, behind)
+}
+
+priv fn push_copy(mut out: Vec<u8>, size: u64, distance: u64) {
+    if distance == 0 {
+        out.push(0)
+        return
+    }
+    for _ in 0..size { out.push(out[out.len() - distance]) }
+}
+
+priv fn push_words(mut out: Vec<u8>, size: u64, mut rng: std.rand.Rng) {
+    let end = out.len() + size
+    while out.len() < end { out.push_bytes(WORDS[rng.below(WORDS.len())]) }
+    out.truncate(end)
+}
+
+priv fn push_repeated(mut out: Vec<u8>, size: u64, period: u64, mut rng: std.rand.Rng) {
+    let first = std.num.min(size, period)
+    push_noise(mut out, first, 256, mut rng)
+    push_copy(mut out, size - first, period)
+}
+
+/// Bytes with `symbols` values, the first of them more often than the last.
+priv fn push_noise(mut out: Vec<u8>, size: u64, symbols: u64, mut rng: std.rand.Rng) {
+    for _ in 0..size {
+        let x = rng.below(symbols)
+        out.push(if symbols < 256 { (x * rng.below(symbols) / symbols + 60).to_u8() } else { x.to_u8() })
+    }
+}
+
+/// Little-endian numbers that grow, in rows of `width` bytes: the same distance time after time.
+priv fn push_table(mut out: Vec<u8>, size: u64, width: u64, mut rng: std.rand.Rng) {
+    let n = rng.below(1 << 20)
+    for i in 0..size {
+        if i % width == 0 { n += rng.below(300) }
+        out.push((n >> (8 * (i % width % 8))).to_u8())
+    }
+}
+
+/// The first length of each code for literals and for copies (RFC 7932, section 5), but for the
+/// last ones, which need megabytes.
+const FIRST_INSERTS: [u64; 23] = [0, 1, 2, 3, 4, 5, 6, 8, 10, 14, 18, 26, 34, 50, 66, 98, 130, 194, 322, 578, 1090, 2114, 6210]
+const FIRST_COPIES: [u64; 24] = [2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 18, 22, 30, 38, 54, 70, 102, 134, 198, 326, 582, 1094, 2118]
+
+/// Literals and copies with the first length of each code, one less and one more, in all their
+/// pairs with the lengths of the other kind that are next in turn.
+priv fn push_lengths(mut out: Vec<u8>) {
+    let rng = std.rand.seeded(5)
+    push_noise(mut out, 8000, 64, mut rng)
+    for turn in 0..5u64 {
+        for i in 0..FIRST_INSERTS.len() * 3 {
+            let insert = FIRST_INSERTS[i / 3] + i % 3
+            // So many literals only once.
+            if turn == 0 || insert < 1000 { push_noise(mut out, insert, 64, mut rng) }
+            let k = (i * 7 + turn * 13) % (FIRST_COPIES.len() * 3)
+            push_copy(mut out, FIRST_COPIES[k / 3] + k % 3 - 1, 1 + rng.below(6000))
+        }
+    }
+}

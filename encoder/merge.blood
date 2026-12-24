@@ -1,0 +1,167 @@
+/// Joins histograms of bytes that take fewer bits with one code, for the levels that have little
+/// time: what [[join]] does, but near ones first, and once.
+namespace brotli_encode.core
+
+struct Merger {
+    /// How often each byte comes in each histogram: 256 numbers each.
+    counts: Vec<u32>
+    /// A bit for each byte that comes, in four numbers.
+    seen: Vec<u64>
+    /// How many bytes there are, and how many different ones.
+    totals: Vec<u32>
+    present: Vec<u32>
+    /// How many contexts it is for.
+    weights: Vec<u32>
+    /// The one that it was joined to, or itself.
+    into: Vec<u32>
+}
+
+fn Merger.new() -> Merger { Merger { counts: [], seen: [], totals: [], present: [], weights: [], into: [] } }
+
+fn Merger.clear(mut m: Merger) {
+    m.seen.clear()
+    m.totals.clear()
+    m.present.clear()
+    m.weights.clear()
+    m.into.clear()
+}
+
+/// How many bits of `x` are 1.
+@inline(always)
+@overflow(wrap)
+fn ones(x: u64) -> u32 {
+    let pairs = x - ((x >> 1) & 0x5555_5555_5555_5555)
+    let fours = (pairs & 0x3333_3333_3333_3333) + ((pairs >> 2) & 0x3333_3333_3333_3333)
+    ((((fours + (fours >> 4)) & 0x0f0f_0f0f_0f0f_0f0f) * 0x0101_0101_0101_0101) >> 56).to_u32()
+}
+
+/// Adds a histogram with these 256 counts, unless they are all 0. Returns whether it did.
+@overflow(wrap)
+fn Merger.push(mut m: Merger, counts: [u32]) -> bool {
+    let from = 256 * m.into.len()
+    // Those from before may still be there.
+    while m.counts.len() < from + 256 { for _ in 0..256u64 { m.counts.push(0) } }
+    let own = m.counts.slice_mut(from, from + 256)
+    if counts.len() < 256 || own.len() < 256 { return false }
+    let seen = [0u64; 4]
+    let sum = std.simd.u32x8.splat(0)
+    let zeros = std.simd.u32x8.splat(0)
+    for part in 0..32u64 {
+        let some = std.simd.u32x8.load_slice(counts, part * 8)
+        std.simd.u32x8.store_slice(some, mut own, part * 8)
+        sum = sum + some
+        seen[part >> 3] |= ((some == zeros).bitmask().to_u64() ^ 255) << ((part & 7) * 8)
+    }
+    let total = std.simd.u32x8.reduce_add(sum)
+    if total == 0 { return false }
+    let present = ones(seen[0]) + ones(seen[1]) + ones(seen[2]) + ones(seen[3])
+    for s in seen { m.seen.push(s) }
+    m.totals.push(total)
+    m.present.push(present)
+    m.weights.push(1)
+    m.into.push(m.into.len().to_u32())
+    true
+}
+
+/// About how many bits, times 2^8, joining the two adds: negative when it saves.
+@inline(always)
+@overflow(wrap)
+fn Merger.added(m: Merger, a: u64, b: u64) -> i32 {
+    let one = m.counts.view_of()[a * 256..a * 256 + 256]
+    let two = m.counts.view_of()[b * 256..b * 256 + 256]
+    if one.len() < 256 || two.len() < 256 { return 0 }
+    let bits = lost(m.totals[a], m.totals[b])
+    let shared: u64 = 0
+    for part in 0..4u64 {
+        let both = m.seen[a * 4 + part] & m.seen[b * 4 + part]
+        while both != 0 {
+            let s = (part * 64 + both.trailing_zeros()) & 255
+            both &= both - 1
+            bits -= lost(one[s], two[s])
+            shared += 1
+        }
+    }
+    let (x, y) = (m.present[a].to_u64(), m.present[b].to_u64())
+    let codes = code_bits(x + y - shared) - code_bits(x) - code_bits(y)
+    ((bits + (codes << 16) - lost(m.weights[a], m.weights[b]) / 2).to_i64() >> 8).to_i32()
+}
+
+/// Joins `b` to `a`.
+@overflow(wrap)
+fn Merger.absorb(mut m: Merger, a: u64, b: u64) {
+    m.present[a] = 0
+    for part in 0..4u64 {
+        let mine = m.seen[b * 4 + part]
+        while mine != 0 {
+            let s = part * 64 + mine.trailing_zeros()
+            mine &= mine - 1
+            m.counts[a * 256 + s] += m.counts[b * 256 + s]
+        }
+        m.seen[a * 4 + part] |= m.seen[b * 4 + part]
+        m.present[a] += ones(m.seen[a * 4 + part])
+    }
+    m.totals[a] += m.totals[b]
+    m.weights[a] += m.weights[b]
+    m.into[b] = a.to_u32()
+}
+
+/// Joins the pair of `some` that saves the most until `most` are left and none saves, and leaves in
+/// `some` those that there are.
+@overflow(wrap)
+fn Merger.join(mut m: Merger, mut some: Vec<u32>, most: u64) {
+    let n = some.len()
+    if n < 2 { return }
+    // What joining each one with each later one adds, and for each one, the best of those.
+    let added: Vec<i32> = Vec.filled(n * n, std.i32.MAX)
+    let best: Vec<u64> = Vec.filled(n, 0u64)
+    for a in 0..n {
+        for b in a + 1..n { added[a * n + b] = m.added(some[a].to_u64(), some[b].to_u64()) }
+        best[a] = least_in(added.view_of()[a * n..(a + 1) * n])
+    }
+    let left = n
+    while left > 1 {
+        let a: u64 = 0
+        for i in 1..n { if added[i * n + best[i]] < added[a * n + best[a]] { a = i } }
+        if left <= most && added[a * n + best[a]] >= 0 { break }
+        let b = best[a]
+        m.absorb(some[a].to_u64(), some[b].to_u64())
+        some[b] = NEVER
+        left -= 1
+        for i in 0..n {
+            if some[i] == NEVER || i == a { continue }
+            if i < b { added[i * n + b] = std.i32.MAX }
+            let pair = if i < a { i * n + a } else { a * n + i }
+            added[pair] = m.added(some[a].to_u64(), some[i].to_u64())
+            if i > a {
+                if best[i] == b { best[i] = least_in(added.view_of()[i * n..(i + 1) * n]) }
+            } else if best[i] == a || best[i] == b {
+                best[i] = least_in(added.view_of()[i * n..(i + 1) * n])
+            } else if added[pair] < added[i * n + best[i]] {
+                best[i] = a
+            }
+        }
+        for i in b + 1..n { added[b * n + i] = std.i32.MAX }
+        added[a * n + b] = std.i32.MAX
+        best[a] = least_in(added.view_of()[a * n..(a + 1) * n])
+    }
+    let kept: u64 = 0
+    for i in 0..n {
+        if some[i] == NEVER { continue }
+        some[kept] = some[i]
+        kept += 1
+    }
+    some.truncate(kept)
+}
+
+fn least_in(row: [i32]) -> u64 {
+    let best: u64 = 0
+    for i in 1..row.len() { if row[i] < row[best] { best = i } }
+    best
+}
+
+/// The one that `a` ended up in.
+fn Merger.root(m: Merger, a: u64) -> u64 {
+    let at = a
+    while m.into[at].to_u64() != at { at = m.into[at].to_u64() }
+    at
+}

@@ -1,0 +1,25 @@
+namespace brotli_encode.bits
+
+test "bits go from the lowest one up" {
+    let w = Writer.new()
+    w.put(0b101, 3)
+    w.put(0xffff_ffff, 32)
+    assert w.len() == 35
+    w.spill()
+    assert (w.out.len(), w.place.pending, w.place.count) == (4, 0b111, 3)
+    let (len, place) = (w.out.len(), w.place)
+    w.put(0, 2)
+    w.align()
+    w.push_bytes(b"ab")
+    assert w.out.view_of()[4..] == b"\x07ab"
+    w.back(len, place)
+    assert w.len() == 35
+}
+
+test "more bits than there is room for" {
+    let w = Writer.new()
+    for i in 0..100000u64 { w.put(i & 0xff, 8) }
+    w.spill()
+    assert w.out.len() == 100000
+    for i in 0..100000u64 { assert w.out[i] == (i & 0xff).to_u8() }
+}

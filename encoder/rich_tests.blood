@@ -1,0 +1,51 @@
+namespace brotli_encode.core
+
+test "bits that are 1" {
+    assert [ones(0), ones(1), ones(0x8000_0000_0000_0001), ones(std.u64.MAX)] == [0, 1, 2, 64]
+    for i in 0..64u64 { assert ones((1 << i) - 1).to_u64() == i }
+}
+
+test "text and what is not" {
+    let bytes: Vec<u8> = []
+    for i in 0..4096u64 { bytes.push((i * 167 >> 3 & 255).to_u8()) }
+    assert !is_text(bytes)
+    assert is_text("A line, and another one.\nÑandú, 你好 y también 🦤.\n\tMore of the same.")
+}
+
+test "histograms that are alike get one code" {
+    let m = Merger.new()
+    // Two kinds of bytes, by turns, and an empty one.
+    for i in 0..8u64 {
+        let counts: Vec<u32> = Vec.filled(256, 0u32)
+        for s in 0..16u64 { counts[(i & 1) * 100 + s] = (50 + s * i).to_u32() }
+        assert m.push(counts)
+    }
+    assert !m.push(Vec.filled(256, 0u32))
+    let some: Vec<u32> = [0, 1, 2, 3, 4, 5, 6, 7]
+    m.join(mut some, 8)
+    assert some.len() == 2
+    for i in 0..8u64 { assert m.root(i) == m.root(i & 1) }
+    assert m.root(0) != m.root(1)
+    // It has the counts of all of them.
+    assert m.totals[m.root(0)] == 4 * 16 * 50 + 120 * (0 + 2 + 4 + 6)
+    m.join(mut some, 1)
+    assert some.len() == 1 && m.root(0) == m.root(1)
+}
+
+test "a block starts where the bytes change, and may go back to a type from before" {
+    // Where the stretches that it looks at end.
+    let (second, third): (u64, u64) = (8192, 8192 + 5120)
+    let bytes: Vec<u8> = []
+    let state: u64 = 1
+    for i in 0..30_000u64 {
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        let high: u64 = if i >= second && i < third { 128 } else { 0 }
+        bytes.push((high + (state >> 58)).to_u8())
+    }
+    let blocks = split_bytes(bytes, 500)
+    assert blocks.lengths == [8192, 5120, 30_000 - 8192 - 5120]
+    assert blocks.types == [0, 1, 0]
+    assert blocks.lengths == [8192, 5120, 30_000 - 8192 - 5120]
+    let same: Vec<u8> = Vec.filled(5000, 'x')
+    assert split_bytes(same, 500).lengths == [5000]
+}

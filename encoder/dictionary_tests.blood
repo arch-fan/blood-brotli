@@ -1,0 +1,7 @@
+namespace brotli_encode.core
+
+test "tables of the static dictionary" {
+    assert WORD_STARTS[16384].to_u64() == WORD_COUNT
+    assert TRANSFORMS[ING.to_u64()] == ("", 12, "ing ")
+    assert WORD_OFFSETS[24] == 122016
+}

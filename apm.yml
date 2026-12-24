@@ -1,0 +1,12 @@
+# What agents working on this repository are given. `mise run agents` installs exactly
+# what apm.lock.yaml records. AGENTS.md says how to work here; this file says with what.
+name: blood-brotli
+version: 0.0.0
+description: Skills for agents working on blood-brotli
+targets:
+  - claude
+
+dependencies:
+  apm:
+    # The official Blood skill at tag v0.0.22, the version of the compiler (mise.toml).
+    - anomalyco/blood/skills/blood#0d07ddcf89721ce27cff19f8a346029fc0f28937

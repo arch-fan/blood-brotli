@@ -1,0 +1,39 @@
+#!/bin/sh
+# Releases the next version (`mise run bump --auto`): its tag, which is all that Blood needs to
+# install it, and its page on GitHub. Only from an up-to-date main, once its tests pass on GitHub
+# Actions (.github/workflows/tests.yml), which nothing else starts.
+#
+# It uses the GitHub account that `gh` has, so no token has to be kept anywhere else.
+set -eu
+cd "$(dirname "$0")/.."
+die() { echo "$*" >&2; exit 1; }
+
+# For git too, when origin is an https address.
+export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=credential.helper GIT_CONFIG_VALUE_0='!gh auth git-credential'
+
+# Checked here and not in a cog hook: cog 7.0.0 crashes when a hook fails.
+git fetch --quiet origin main
+head=$(git rev-parse HEAD)
+[ "$head" = "$(git rev-parse origin/main)" ] || die "HEAD is not origin/main: pull or push first"
+
+for arg do case $arg in -d | --dry-run) exec cog bump "$@" ;; esac; done
+
+# What it would release, before the tests: it also fails if there are changes without a commit.
+next=$(cog bump "$@" --dry-run)
+case $next in
+  v*) echo "Next version: $next" ;;
+  *) echo "$next"; exit 0 ;;
+esac
+
+# The tests of this commit, unless they already passed.
+passed=$(gh run list --workflow tests.yml --commit "$head" --status success --limit 1 --json url --jq '.[].url')
+if [ -z "$passed" ]; then
+  run=$(gh workflow run tests.yml --ref main | grep -oE '[0-9]+$') || die "GitHub did not start the tests"
+  [ "$(gh run view "$run" --json headSha --jq .headSha)" = "$head" ] || die "main has moved: pull first"
+  gh run watch "$run" --compact --exit-status || die "The tests of $head do not pass: nothing was released"
+fi
+
+cog bump "$@"
+tag=$(git describe --tags --exact-match)
+notes=$(cog changelog --at "$tag")
+gh release create "$tag" --verify-tag --title "$tag" --notes "$notes"
