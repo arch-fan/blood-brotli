@@ -24,8 +24,8 @@ The suite is a package apart, in `conformance/`, because it reads files and star
 the repository, but does not compile them or get the dependencies of the tests.
 
 It is a program and not `test` blocks, to run in parallel and with a release build. It starts
-itself again to run the cases in other processes, six at most. If a case traps or does not end,
-only that case fails.
+itself again to run the cases in other processes, six at most. If a case traps, does not end or
+needs more than 1 GiB of memory, only that case fails. The largest one takes 0.6 GiB.
 
 ### The two decoders
 
