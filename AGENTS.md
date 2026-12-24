@@ -9,7 +9,8 @@ this repository.
 - `mise run test`: only the tests.
 - `mise run conformance`: Google's test suite and thousands of generated cases
   (`docs/conformance.md`). Run it after any change to the encoder.
-- `mise run compare`: size, time and memory per level against Google's encoder.
+- `mise run compare`: size, time and memory per level against Google's encoder. `mise run bump` measures it
+  too, for the tables of the README (`tools/readme-tables`): do not edit them.
 - `mise run agents`: installs the official Blood skill in `.claude/skills/blood`. Read it
   before you touch a `.blood` file.
 - `mise run google`: Google's brotli v1.2.1. The sources go in `target/google-brotli` and

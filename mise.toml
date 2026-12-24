@@ -54,7 +54,7 @@ run = ["tools/blood build conformance.main -o target/conformance/suite", "target
 description = "Compare size, time and memory with Google's encoder, level by level"
 depends = ["fetch", "google"]
 # Arguments go to the last command: `mise run compare 5 11 README.md` tries two levels and a file.
-run = ["tools/blood build compare.main -o target/compare", "target/compare"]
+run = ["tools/blood build compare.main -o target/compare", "tools/compare"]
 
 [tasks.install-check]
 description = "Install the last commit from Git in an empty project and compress with it"

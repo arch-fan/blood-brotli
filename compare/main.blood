@@ -1,19 +1,25 @@
-/// `compare [LEVEL]... [FILE]...` compresses each file at each level with `brotli_encode` and with
-/// Google's command line tool, both with a window of 2^24, and prints the sizes, the times and the
+/// `compare [--readme] [LEVEL]... [FILE]...` compresses each file at each level with `brotli_encode` and
+/// with Google's command line tool, both with a window of 2^24, and prints the sizes, the times and the
 /// memory. By default, all the levels and the files of Google's tests that are not compressed.
 ///
 /// Both do the same: a process of their own reads the file in pieces, knowing how long it is, and
-/// writes another file. One runs at a time. The time is that of the processor, in the program and
-/// in the system for it: the least of a few runs, without what an empty file takes, which is
-/// starting above all. The memory is the most that a process had for any of the files.
+/// writes another file. They take turns, and one runs at a time. The time is that of the processor, in
+/// the program and in the system for it: the least of a few runs, without what an empty file takes, which
+/// is starting above all. The memory is the most that a process had for any of the files.
+///
+/// `--readme` runs each one more times and prints the tables of the README (tools/readme-tables).
 namespace compare
 
 const TESTDATA: str = "target/google-brotli/tests/testdata"
+/// The largest file of those, by far: 12 of 15 MB. The README has a table without it too.
+const LARGEST: str = "bb.binast"
 const GOOGLE: str = "target/brotli-ref"
-const WINDOW_LOG: brotli_encode.WindowLog = 24
-/// Times are measured again up to so many times while they add up to less than this.
+const WINDOW_LOG: u64 = 24
+/// Times are measured again up to so many times while they add up to less than this for each encoder.
 const RUNS: u64 = 15
 const ENOUGH_NS: u64 = 1_000_000_000
+/// At least so many times for the README.
+const README_RUNS: u64 = 3
 /// How much of the file is read at once, as Google's tool does.
 const PIECE: u64 = 1 << 19
 /// What the processes write.
@@ -33,6 +39,13 @@ struct Cost {
 @derive(Copy, Eq)
 enum Who { Ours, Google }
 
+/// What each one took.
+@derive(Copy)
+struct Both {
+    ours: Cost = Cost {}
+    google: Cost = Cost {}
+}
+
 pub fn main() -> u8 {
     provide { std.sys.Host, std.sys.ProcSys } {
         let words = std.os.args()
@@ -49,26 +62,39 @@ pub fn main() -> u8 {
 priv fn run(words: Vec<str>) needs { std.sys.Fs, std.sys.ProcSys, std.sys.Process, std.sys.Stdio } fails { Failed } {
     let levels: Vec<u64> = []
     let files: Vec<str> = []
+    let readme = false
     for word in words {
         match (try std.num.parse_u64(word)).ok() {
             .Some(level) => if level <= 11 { levels.push(level) } else { fail Failed { why: "levels go from 0 to 11" } }
-            .None => files.push(word.clone())
+            .None => if word == "--readme" { readme = true } else { files.push(word.clone()) }
         }
     }
     if levels.is_empty() { for level in 0..12u64 { levels.push(level) } }
     if files.is_empty() { files = test_files()? }
     let total: u64 = 0
     for file in files { total += size_of_file(file)? }
-    say("${files.len()} files, $total bytes, window 2^$WINDOW_LOG\n")?
-    say("| Level | Size | Google | Difference | Time | Google | Memory | Google |")?
-    say("| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")?
+    if !readme { say("${files.len()} files, $total bytes, window 2^$WINDOW_LOG\n")? }
+    say(HEAD)?
     std.sys.Fs.write(EMPTY, []) catch { e => fail Failed { why: "$e" } }
+    // The rows without the largest file.
+    let others: Vec<str> = []
     for level in levels {
-        let ours = all(.Ours, files, level)?
-        let google = all(.Google, files, level)?
-        say("| $level | ${ours.size} | ${google.size} | ${percent(ours.size, google.size)} | ${seconds(ours.ns)} | ${seconds(google.ns)} | ${megabytes(ours.memory)} | ${megabytes(google.memory)} |")?
+        let (all, rest) = measure_all(files, level, if readme { README_RUNS } else { 1 })?
+        say(row(level, all))?
+        others.push(row(level, rest))
+    }
+    if readme {
+        say("\nWithout `$LARGEST`, which is 12 of those 15 MB:\n\n$HEAD")?
+        for line in others { say(line)? }
     }
     for file in [EMPTY, OUTPUT] { std.sys.Fs.remove(file) catch { e => fail Failed { why: "$e" } } }
+}
+
+const HEAD: str = "| Level | Size | Google | Difference | Time | Google | Memory | Google |\n| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"
+
+priv fn row(level: u64, both: Both) -> str {
+    let (ours, google) = (both.ours, both.google)
+    "| $level | ${ours.size} | ${google.size} | ${percent(ours.size, google.size)} | ${seconds(ours.ns)} | ${seconds(google.ns)} | ${megabytes(ours.memory)} | ${megabytes(google.memory)} |"
 }
 
 /// The files of Google's tests, without the ones that hold compressed streams.
@@ -83,27 +109,37 @@ priv fn test_files() -> Vec<str> needs { std.sys.Fs } fails { Failed } {
     out
 }
 
-/// What all the files take, one by one.
-priv fn all(who: Who, files: Vec<str>, level: u64) -> Cost needs { std.sys.Fs, std.sys.ProcSys, std.sys.Process } fails { Failed } {
-    let start = measure(who, EMPTY, level)?.ns
-    let sum = Cost {}
+/// What all the files take, one by one, and what all but the largest do. Each one runs at least `least` times.
+priv fn measure_all(files: Vec<str>, level: u64, least: u64) -> (Both, Both) needs { std.sys.Fs, std.sys.ProcSys, std.sys.Process } fails { Failed } {
+    let empty = measure(EMPTY, level, least)?
+    let (all, rest) = (Both {}, Both {})
     for file in files {
-        let one = measure(who, file, level)?
-        sum = Cost { size: sum.size + one.size, ns: sum.ns + one.ns - std.num.min(start, one.ns), memory: std.num.max(sum.memory, one.memory) }
+        let one = measure(file, level, least)?
+        all = Both { ours: add(all.ours, one.ours, empty.ours), google: add(all.google, one.google, empty.google) }
+        if !file.ends_with(LARGEST) { rest = Both { ours: add(rest.ours, one.ours, empty.ours), google: add(rest.google, one.google, empty.google) } }
     }
-    sum
+    (all, rest)
 }
 
-priv fn measure(who: Who, file: str, level: u64) -> Cost needs { std.sys.Fs, std.sys.ProcSys, std.sys.Process } fails { Failed } {
-    let (best, spent) = (Cost { ns: std.u64.MAX }, 0u64)
-    for _ in 0..RUNS {
-        let one = start(who, file, level)?
-        best = Cost { size: one.size, ns: std.num.min(best.ns, one.ns), memory: std.num.max(best.memory, one.memory) }
-        spent += one.ns
-        if spent >= ENOUGH_NS { break }
+/// `sum` with what `one` took, less the time that an empty file takes.
+priv fn add(sum: Cost, one: Cost, empty: Cost) -> Cost {
+    Cost { size: sum.size + one.size, ns: sum.ns + one.ns - std.num.min(empty.ns, one.ns), memory: std.num.max(sum.memory, one.memory) }
+}
+
+/// They take turns, so that whatever else the computer does is there for both.
+priv fn measure(file: str, level: u64, least: u64) -> Both needs { std.sys.Fs, std.sys.ProcSys, std.sys.Process } fails { Failed } {
+    let never = Cost { ns: std.u64.MAX }
+    let (best, spent) = (Both { ours: never, google: never }, 0u64)
+    for run in 0..RUNS {
+        let (ours, google) = (start(.Ours, file, level)?, start(.Google, file, level)?)
+        best = Both { ours: better(best.ours, ours), google: better(best.google, google) }
+        spent += ours.ns + google.ns
+        if run + 1 >= least && spent >= 2 * ENOUGH_NS { break }
     }
     best
 }
+
+priv fn better(best: Cost, one: Cost) -> Cost { Cost { size: one.size, ns: std.num.min(best.ns, one.ns), memory: std.num.max(best.memory, one.memory) } }
 
 /// Compresses `file` in another process.
 priv fn start(who: Who, file: str, level: u64) -> Cost needs { std.sys.Fs, std.sys.ProcSys, std.sys.Process } fails { Failed } {
@@ -154,6 +190,10 @@ priv fn say(line: str) needs { std.sys.Stdio } fails { Failed } {
 }
 
 priv fn seconds(ns: u64) -> str {
+    if ns < 100_000_000 {
+        let tenths = (ns + 50_000) / 100_000
+        return "0.${tenths / 1000}${tenths % 1000 / 100}${tenths % 100 / 10}${tenths % 10} s"
+    }
     let ms = (ns + 500_000) / 1_000_000
     "${ms / 1000}.${ms % 1000 / 100}${ms % 100 / 10}${ms % 10} s"
 }

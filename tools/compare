@@ -1,0 +1,8 @@
+#!/bin/sh
+# Runs target/compare (compare/main.blood) on the fastest core. Where some cores are slower than others,
+# times change several times over with where each process lands.
+set -eu
+cd "$(dirname "$0")/.."
+core=$(cd /sys/devices/system/cpu 2>/dev/null && grep -s . cpu*/cpufreq/cpuinfo_max_freq | sort -t: -k2,2nr | sed -n '1s/^cpu\([0-9]*\).*/\1/p') || core=
+if [ -n "$core" ] && command -v taskset >/dev/null; then exec taskset -c "$core" target/compare "$@"; fi
+exec target/compare "$@"

@@ -1,0 +1,27 @@
+#!/bin/sh
+# The tables of the README that compare this encoder with Google's:
+#   readme-tables measure        measures all of it, in some five minutes, into target/readme-tables.md
+#   readme-tables write VERSION  puts that in README.md, between its marks
+# `mise run bump` does both, so that each version has its own numbers. Nothing else should be running.
+set -eu
+cd "$(dirname "$0")/.."
+tables=target/readme-tables.md
+case ${1-} in
+measure)
+  rm -f "$tables"
+  tools/google-brotli >/dev/null
+  tools/blood build compare.main -o target/compare >/dev/null
+  tools/compare --readme >"$tables.tmp"
+  mv "$tables.tmp" "$tables"
+  ;;
+write)
+  # Never fails for not having measured: cog 7.0.0 crashes when a hook fails.
+  [ -s "$tables" ] || { echo "no $tables: the README keeps its tables" >&2; exit 0; }
+  cpu=$(sed -n "s/^model name[^:]*: *//p" /proc/cpuinfo 2>/dev/null | sed "1!d; s/(R)//g; s/(TM)//g") || cpu=
+  google=$(target/brotli-ref --version | sed 's/.* //')
+  TITLE="Version $2 against Google's $google, on one core of an ${cpu:-unknown processor}, on $(date +%F):" TABLES=$tables perl -0pi -e '
+    open my $f, "<", $ENV{TABLES}; my $new = <$f>;
+    s/(<!-- tools\/readme-tables: from here -->\n).*?(<!-- to here -->)/$1\n$ENV{TITLE}\n\n$new\n$2/s' README.md
+  ;;
+*) echo "usage: readme-tables measure | write VERSION" >&2; exit 2 ;;
+esac

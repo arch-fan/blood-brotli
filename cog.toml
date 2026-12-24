@@ -10,6 +10,8 @@ disable_changelog = true
 # Blood shows and locks the version in package.blood, not the one in the tag.
 pre_bump_hooks = [
   "perl -pi -e 's/^    version: \".*\"/    version: \"{{version}}\"/' package.blood",
+  # What tools/bump measured. Here because cog refuses to start with changes that are not in a commit.
+  "tools/readme-tables write {{version}}",
 ]
 post_bump_hooks = ["git push --quiet --atomic origin main {{version_tag}}"]
 

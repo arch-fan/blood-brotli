@@ -80,8 +80,16 @@ version.
 | 4–9 | Look at more and more places, wait for better copies at the next bytes, and change the codes of the literals with the data and its context. | Pages made on request, and larger files at 7 to 9 |
 | 10–11 | Look for the cheapest way to write each block, once or twice. | Files that are compressed once and sent many times |
 
-Against Google's encoder (v1.2.1), with the 24 files of its tests that are not compressed,
-14,805,172 bytes in all, and a window of 2^24:
+## Against Google's encoder
+
+Google's is the command line tool of its [brotli v1.2.1](https://github.com/google/brotli/tree/v1.2.1), built from
+those sources with `zig cc` and all the optimizations for the processor it runs on
+([`tools/google-brotli`](tools/google-brotli)). The one that Nixpkgs builds with GCC takes about the same. The
+input is the 24 files of its tests that are not compressed, 14,805,172 bytes in all, and both use a window of 2^24.
+
+<!-- tools/readme-tables: from here -->
+
+Version 0.2.0 against Google's 1.2.1, on one core of an Intel Core Ultra 5 125U, on 2026-12-24:
 
 | Level | Size | Google | Difference | Time | Google | Memory | Google |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -98,15 +106,16 @@ Against Google's encoder (v1.2.1), with the 24 files of its tests that are not c
 | 10 | 4134055 | 4912735 | −15.85 % | 5.044 s | 20.489 s | 36.5 MB | 170.8 MB |
 | 11 | 3813954 | 3904964 | −2.33 % | 11.322 s | 29.140 s | 157.7 MB | 178.7 MB |
 
-Each encoder runs as a process of its own that knows the size of the file. The time is that of the
-processor for all the files, on one fast core of an Intel Core Ultra 5 125U, and the memory is the
-most that the process had for any of them. `mise run compare` measures all of it again.
+<!-- to here -->
 
-One of the files, `bb.binast`, is 12 of those 15 MB. Without it, the output is from 0.3 % (level 11)
-to 3.5 % (level 5) smaller than Google's, and it still takes less time and memory at every level, though at 0
-and 1 only a few percent less time. The exceptions are small inputs, where starting is most of the work:
-Google's encoder can be faster with a few KB or less at levels 0 and 1, and with up to about 16 KB at
-level 10, and takes up to 0.2 MB less memory at levels 0 and 1.
+Each encoder is a process of its own that reads a file, whose size it knows, and writes another one. They
+take turns on the same core. The time is that of the processor for all the files: for each one, the least
+of three runs or more, without what an empty file takes. The memory is the most that the process had for any of
+them. `mise run compare` measures all of it again, and each release does it for these tables.
+
+Small inputs, where starting is most of the work, are the exception: Google's encoder can be faster with a few
+KB or less at levels 0 and 1, and with up to about 16 KB at level 10, and takes up to 0.2 MB less memory at
+levels 0 and 1.
 
 ## Develop
 
