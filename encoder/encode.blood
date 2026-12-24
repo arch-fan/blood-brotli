@@ -230,7 +230,7 @@ fn Core.put_cheapest(mut c: Core, shared: Shared, data: [u8], from: u64, to: u64
         if literals_in(guessed) * 100 >= (end - at) * 99 && is_noise(data[at..end]) {
             // Nothing would come out of looking for more.
             follow(guessed, mut recent)
-            append_commands(mut commands, guessed)
+            append_commands(mut commands, guessed, shared.bytes.is_empty())
         } else {
             if noise { mode = best_mode(data, at, guessed) }
             noise = false
