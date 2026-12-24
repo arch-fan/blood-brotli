@@ -120,18 +120,20 @@ fn Copies.collect(
     c.list.push_bytes([0, 0])
 }
 
-/// The copy to take at position `i` when nothing is known of the costs: points << 40 | the length,
-/// and its distance. The length is 0 if there is none that is worth it. `first` is how many copies there
-/// are before that position.
+/// The copy to take at position `i` when nothing is known of the costs: its points, its length, its
+/// distance, and the length of the word if it is one of the dictionary's, or 0. The length is 0 if there is
+/// none that is worth it. `first` is how many copies there are before that position.
 @inline(always)
 @overflow(wrap)
-fn Copies.best_at(c: Copies, i: u64, first: u64, data: [u8], to: u64, recent: [u32; 4]) -> (u64, u64, u64) {
+fn Copies.best_at(c: Copies, i: u64, first: u64, data: [u8], to: u64, recent: [u32; 4]) -> (u64, u64, u64, u64) {
     let at = c.from + i
-    let (points, len, distance) = (LEAST_WORTH, 0u64, 0u64)
+    let (points, len, distance, spelled) = (LEAST_WORTH, 0u64, 0u64, 0u64)
     for k in first..first + c.counts[i].to_u64() {
-        let (length, far, _) = copy_in(c.list, k)
+        let (length, far, word) = copy_in(c.list, k)
+        if word > 0 && at + length > to { continue }
         let better = worth_of(length, far)
         if better > points {
+            spelled = word
             points = better
             len = length
             distance = far
@@ -143,12 +145,13 @@ fn Copies.best_at(c: Copies, i: u64, first: u64, data: [u8], to: u64, recent: [u
         let length = brotli_encode.matches.common(data, at - far, at, to - at)
         let better = length * 110 + 1965 - NEAR_LOSES[k].to_u64()
         if better > points {
+            spelled = 0
             points = better
             len = length
             distance = far
         }
     }
-    (points, len, distance)
+    (points, len, distance, spelled)
 }
 
 /// Commands for `data[from..to]` with the best copy at each position, or at one of the next few,
@@ -161,7 +164,7 @@ fn Copies.guess(c: Copies, data: [u8], from: u64, to: u64, before: [u32; 4]) -> 
     let at = from
     let first = c.before[(from - c.from) / CHUNK].to_u64()
     while at < to {
-        let (points, len, distance) = c.best_at(at - c.from, first, data, to, recent)
+        let (points, len, distance, word) = c.best_at(at - c.from, first, data, to, recent)
         if len == 0 {
             first += c.counts[at - c.from].to_u64()
             at += 1
@@ -169,19 +172,21 @@ fn Copies.guess(c: Copies, data: [u8], from: u64, to: u64, before: [u32; 4]) -> 
         }
         while at + 1 < to {
             let next = first + c.counts[at - c.from].to_u64()
-            let (more, later, far) = c.best_at(at + 1 - c.from, next, data, to, recent)
+            let (more, later, far, other) = c.best_at(at + 1 - c.from, next, data, to, recent)
             if later == 0 || more < points + WAIT_WORTH[1].to_u64() { break }
             at += 1
             first = next
             points = more
             len = later
             distance = far
+            word = other
         }
         len = std.num.min(len, to - at)
         let code = distance + 15
-        for k in 0..4u64 { if recent[3 - k].to_u64() == distance { code = 3 - k } }
-        if code > 0 { recent = [distance.to_u32(), recent[0], recent[1], recent[2]] }
-        out.push(Command.new(at - start, len, 0, code))
+        // A word leaves the last distances as they are. These commands may be the ones written.
+        if word == 0 { for k in 0..4u64 { if recent[3 - k].to_u64() == distance { code = 3 - k } } }
+        if word == 0 && code > 0 { recent = [distance.to_u32(), recent[0], recent[1], recent[2]] }
+        out.push(Command.new(at - start, len, word, code))
         first += c.count(at - c.from, len)
         at += len
         start = at
