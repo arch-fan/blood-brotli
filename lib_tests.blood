@@ -36,27 +36,39 @@ test "after a flush, all of the input so far can be decoded" {
     let out: Vec<u8> = []
     let sent = ""
     for piece in ["first", "", "second", "third"] {
-        e.push(piece, mut out)?
-        e.flush(mut out)?
+        e.push(piece, mut out)
+        e.flush(mut out)
         sent.push(piece)
         // An empty last meta-block ends the stream here.
         let ended = out.clone()
         ended.push(3)
         check_decodes(ended, sent)?
     }
-    e.finish(mut out)?
+    e.finish(mut out)
     check_decodes(out, sent)?
 }
 
-test "nothing comes after the end" {
+priv struct Reply { encoder: Encoder, body: Vec<u8> }
+
+test "a new encoder takes the place of the one that ends, and no memory" {
+    let reply = Reply { encoder: Encoder.new(), body: [] }
+    reply.encoder.push(TEXT, mut reply.body)
+    let before = std.perf.heap_allocs()
+    let fresh = Encoder.new()
+    assert std.perf.heap_allocs() == before
+    std.mem.replace(mut reply.encoder, move fresh).finish(mut reply.body)
+    check_decodes(reply.body, TEXT)?
+    let one = reply.body.len()
+    reply.encoder.finish(mut reply.body)
+    check_decodes(reply.body.view_of()[one..], "")?
+}
+
+test "a stream that does not end is refused" {
     let e = Encoder.new()
     let out: Vec<u8> = []
-    e.finish(mut out)?
-    let size = out.len()
-    assert (try e.push("hi", mut out)).err() == .Some(.Finished)
-    assert (try e.flush(mut out)).err() == .Some(.Finished)
-    assert (try e.finish(mut out)).err() == .Some(.Finished)
-    assert out.len() == size
+    e.push(TEXT, mut out)
+    e.flush(mut out)
+    assert (try brotli.decompress(out, 1000)).err() == .Some(.Truncated)
 }
 
 const LEVELS_TRIED: [u8; 5] = [0, 3, 5, 9, 11]
@@ -113,12 +125,12 @@ test "a stream much longer than its window takes little memory" {
         let at: u64 = 0
         while at < data.len() {
             let to = std.num.min(at + 100_000, data.len())
-            e.push(data.view_of()[at..to], mut out)?
-            if at % 300_000 == 0 { e.flush(mut out)? }
+            e.push(data.view_of()[at..to], mut out)
+            if at % 300_000 == 0 { e.flush(mut out) }
             assert e.stream.data.len() <= (2 << 12) + (1 << 18)
             at = to
         }
-        e.finish(mut out)?
+        e.finish(mut out)
         check_decodes(out, data)?
         assert out.len() < data.len() / 3
     }
@@ -133,8 +145,8 @@ test "what the dictionary has takes a few bytes" {
         assert out.len() < 20
         let e = Encoder.with_dict(EncodeOptions { level: Level(level) }, dict)
         let streamed: Vec<u8> = []
-        e.push(data, mut streamed)?
-        e.finish(mut streamed)?
+        e.push(data, mut streamed)
+        e.finish(mut streamed)
         assert streamed == out
     }
 }
@@ -177,11 +189,11 @@ test "a stream takes any data, whatever the size hint" {
             for window_log in [10u64, 16, 22] {
                 let e = Encoder.with_options(EncodeOptions { level: Level(level), window_log: WindowLog(window_log), size_hint })
                 let out: Vec<u8> = []
-                e.push(data.view_of()[..100_000], mut out)?
-                e.push(data.view_of()[100_000..100_010], mut out)?
-                e.flush(mut out)?
-                e.push(data.view_of()[100_010..], mut out)?
-                e.finish(mut out)?
+                e.push(data.view_of()[..100_000], mut out)
+                e.push(data.view_of()[100_000..100_010], mut out)
+                e.flush(mut out)
+                e.push(data.view_of()[100_010..], mut out)
+                e.finish(mut out)
                 check_decodes(out, data)?
             }
         }
@@ -239,11 +251,11 @@ test "flushes of a few bytes, for much longer than the window" {
             let at: u64 = 0
             while at < data.len() {
                 let end = std.num.min(at + step, data.len())
-                e.push(data.view_of()[at..end], mut out)?
-                e.flush(mut out)?
+                e.push(data.view_of()[at..end], mut out)
+                e.flush(mut out)
                 at = end
             }
-            e.finish(mut out)?
+            e.finish(mut out)
             check_decodes(out, data)?
         }
     }
@@ -252,10 +264,10 @@ test "flushes of a few bytes, for much longer than the window" {
         let e = Encoder.with_dict(EncodeOptions { level: Level(level), window_log: 10 }, Dict.raw_content("line has things"))
         let out: Vec<u8> = []
         for i in 0..3000u64 {
-            e.push(data.view_of()[2 * i..2 * i + 2], mut out)?
-            e.flush(mut out)?
+            e.push(data.view_of()[2 * i..2 * i + 2], mut out)
+            e.flush(mut out)
         }
-        e.push(data.view_of()[6000..], mut out)?
-        e.finish(mut out)?
+        e.push(data.view_of()[6000..], mut out)
+        e.finish(mut out)
     }
 }

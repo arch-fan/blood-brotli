@@ -475,16 +475,13 @@ fn Stream.flush(mut s: Stream, shared: Shared, mut out: Vec<u8>) {
     s.core[0].flush(mut out)
 }
 
-fn Stream.finish(mut s: Stream, shared: Shared, mut out: Vec<u8>) {
+fn Stream.finish(move s: Stream, shared: Shared, mut out: Vec<u8>) {
     if s.core.is_empty() {
         encode(shared, s.data, s.level, s.window_log, mut out)
-    } else {
-        if s.from < s.data.len() { s.start(shared, true) }
-        s.core[0].put(shared, s.data, s.from, s.data.len(), true, mut out)
+        return
     }
-    s.core = []
-    s.data = []
-    s.from = 0
+    if s.from < s.data.len() { s.start(shared, true) }
+    s.core[0].put(shared, s.data, s.from, s.data.len(), true, mut out)
 }
 
 /// Whether what it looks up would be larger for `size` bytes of data.

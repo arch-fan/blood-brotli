@@ -69,7 +69,7 @@ limits.
 | `python/tests/compress_test.py` | `python-compress`: every file, level and window. |
 | `python/tests/compressor_test.py` | `python-compressor`: every file and level, at once, in pieces, and in pieces with a flush after each. |
 | `python/tests/_test_utils.py` | The list of files of the two above. |
-| `go/cbrotli/cbrotli_test.go` | `go`: every test. `TestDecodeFuzz` and `TestDecodeTrailingData` test the official package with streams of this encoder. |
+| `go/cbrotli/cbrotli_test.go` | `go`: every test, but for the write after the end in `TestEncoderNoWrite`, which does not compile here. `TestDecodeFuzz` and `TestDecodeTrailingData` test the official package with streams of this encoder. |
 | `java/org/brotli/wrapper/enc/BrotliEncoderChannelTest.java` | `java-channel`: every file of `test_corpus.zip`, at once and in chunks. |
 | `java/org/brotli/wrapper/enc/BrotliOutputStreamTest.java` | `java-stream`: the same, and byte by byte. |
 | `java/org/brotli/wrapper/enc/EncoderTest.java` | `java-encoder`: every file, with windows of 10 to 22 bits. |

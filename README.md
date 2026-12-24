@@ -49,20 +49,22 @@ let patch = brotli_encode.compress_with_dict(new, dict)
 ```
 
 `Encoder` takes the data in pieces and appends what is ready to `out`. After a `flush`, all the
-data so far can be decompressed. The memory it takes depends on the level, the window and the
+data so far can be decompressed. `finish` ends the stream and takes the encoder with it, so nothing can
+come after the end. The memory it takes depends on the level, the window and the
 dictionary, not on how long the stream is. If you know about how long it will be, say so in
 `size_hint`: short streams take less memory then.
 
 ```blood
 let e = brotli_encode.Encoder.with_options(brotli_encode.EncodeOptions { level: 5 })
 let out: Vec<u8> = []
-e.push("hello, ", mut out)?
-e.flush(mut out)?
-e.push("world", mut out)?
-e.finish(mut out)?
+e.push("hello, ", mut out)
+e.flush(mut out)
+e.push("world", mut out)
+e.finish(mut out)
 ```
 
-`std.compress` has the same names and shapes for gzip and zstd.
+The names and shapes are those of `std.compress.gzip` and `std.compress.zstd`. Those two take levels and
+windows out of range as the nearest one, instead of refusing them.
 
 ## Levels
 

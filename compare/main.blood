@@ -138,11 +138,11 @@ priv fn compress(words: Vec<str>) needs { std.sys.Fs } fails { Failed } {
             let n = std.sys.Fs.read_at(input, at, PIECE, mut piece)?
             if n == 0 { break }
             at += n
-            e.push(piece.view_of(), mut out)?
+            e.push(piece.view_of(), mut out)
             std.sys.Fs.write_all(output, out)?
             out.clear()
         }
-        e.finish(mut out)?
+        e.finish(mut out)
         std.sys.Fs.write_all(output, out)?
     } catch { _ => fail Failed { why: "${words[2]}: could not read it, compress it or write it" } }
 }

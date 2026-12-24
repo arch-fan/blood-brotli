@@ -41,13 +41,6 @@ pub struct EncodeOptions {
     pub size_hint: u64 = 0
 }
 
-/// Why the encoder refused a call. It wrote nothing.
-@derive(Copy, Eq, Show)
-pub enum EncodeError {
-    /// The stream already ended with [[Encoder.finish]].
-    Finished
-}
-
 /// Level 11 with a window of 4 MiB: the defaults of Google's encoder.
 pub fn EncodeOptions.standard() -> EncodeOptions { EncodeOptions {} }
 
@@ -126,19 +119,19 @@ pub fn compress_with_dict_options_into(
 /// `push` adds bytes, `flush` makes all of them readable and `finish` ends the stream. Each one
 /// appends to `out` whatever is ready, so the caller may empty `out` between calls. Memory
 /// depends on the level, the window and the dictionary, and never on how long the stream is.
+/// Without `finish`, the stream is cut short, and decoders refuse it.
 ///
 /// ```blood
 /// let e = brotli_encode.Encoder.with_options(brotli_encode.EncodeOptions { level: 5 })
 /// let out: Vec<u8> = []
-/// e.push("hello, ", mut out)?
-/// e.flush(mut out)?
-/// e.push("world", mut out)?
-/// e.finish(mut out)?
+/// e.push("hello, ", mut out)
+/// e.flush(mut out)
+/// e.push("world", mut out)
+/// e.finish(mut out)
 /// ```
 pub struct Encoder {
     priv dict: Dict
     priv stream: brotli_encode.core.Stream
-    priv finished: bool
 }
 
 /// An encoder with the standard options.
@@ -156,31 +149,21 @@ pub fn Encoder.with_dict(opts: EncodeOptions, dict: Dict) -> Encoder {
 }
 
 /// Adds `chunk` to the stream. What it compresses to may come out now or in a later call.
-/// Fails `Finished` after [[Encoder.finish]].
-pub fn Encoder.push(mut e: Encoder, chunk: [u8], mut out: Vec<u8>) fails { EncodeError } {
-    if e.finished { fail .Finished }
-    e.stream.push(e.dict.shared, chunk, mut out)
-}
+pub fn Encoder.push(mut e: Encoder, chunk: [u8], mut out: Vec<u8>) { e.stream.push(e.dict.shared, chunk, mut out) }
 
 /// Writes everything pushed so far, up to a whole byte: a decoder given the output up to here
-/// returns all the input up to here. Each flush costs some compression. Fails `Finished` after
-/// [[Encoder.finish]].
-pub fn Encoder.flush(mut e: Encoder, mut out: Vec<u8>) fails { EncodeError } {
-    if e.finished { fail .Finished }
-    e.stream.flush(e.dict.shared, mut out)
-}
+/// returns all the input up to here. Each flush costs some compression.
+pub fn Encoder.flush(mut e: Encoder, mut out: Vec<u8>) { e.stream.flush(e.dict.shared, mut out) }
 
-/// Writes what is left and ends the stream. Every call after this one fails `Finished`.
-pub fn Encoder.finish(mut e: Encoder, mut out: Vec<u8>) fails { EncodeError } {
-    if e.finished { fail .Finished }
-    e.finished = true
-    e.stream.finish(e.dict.shared, mut out)
-}
+/// Writes what is left and ends the stream. Nothing can come after that, so it takes the encoder. One
+/// that has to leave another in its place, such as a field, comes out with
+/// `std.mem.replace(mut place, Encoder.new())`: a new encoder takes no memory until it has data.
+pub fn Encoder.finish(move e: Encoder, mut out: Vec<u8>) { e.stream.finish(e.dict.shared, mut out) }
 
 priv fn no_dict() -> Dict { Dict { shared: brotli_encode.core.Shared.none() } }
 
 priv fn new_encoder(opts: EncodeOptions, move dict: Dict) -> Encoder {
-    Encoder { dict, stream: brotli_encode.core.Stream.new(opts.level, opts.window_log, opts.size_hint), finished: false }
+    Encoder { dict, stream: brotli_encode.core.Stream.new(opts.level, opts.window_log, opts.size_hint) }
 }
 
 priv fn encode_whole(input: [u8], dict: Dict, opts: EncodeOptions, mut out: Vec<u8>) -> u64 {

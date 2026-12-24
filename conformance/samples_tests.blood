@@ -3,7 +3,7 @@ namespace conformance
 /// Whether the `brotli` package gets the input back from the stream, and from what there was of it
 /// after each flush. The suite asks Google's decoder too, which also knows of dictionaries.
 priv fn reads_back(s: Sample) -> bool {
-    let e = encode(s.input, [], s.opts, s.calls) catch { Failed { .. } => return false }
+    let e = encode(s.input, [], s.opts, s.calls)
     for f in e.flushes { if !decodes_to(ended(e.stream.view_of()[..f.written]), s.input.view_of()[..f.read]) { return false } }
     declared_window(e.stream) <= s.opts.window_log && decodes_to(e.stream, s.input)
 }

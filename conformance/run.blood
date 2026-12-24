@@ -19,7 +19,7 @@ pub fn run_case(mut lab: Lab, c: Case) needs { std.sys.Fs, std.sys.Process } fai
             // Seeds of different sizes give unrelated samples.
             let t = std.tape.fresh(seed * 4 + match size { .Tiny => 0, .Small => 1, .Medium => 2, .Large => 3 })
             let s = draw_sample(mut t, size, true)
-            let e = encode(s.input, s.dict, s.opts, s.calls)?
+            let e = encode(s.input, s.dict, s.opts, s.calls)
             check_encoded(lab, e, s.input, s.dict, s.opts.window_log) catch { Failed { why } => fail Failed { why: "$why; ${describe(s)}" } }
         }
         .Memory { opts, dict, warm_up, more } => check_memory(opts, dict, warm_up, more)?
@@ -48,14 +48,14 @@ pub fn run_case(mut lab: Lab, c: Case) needs { std.sys.Fs, std.sys.Process } fai
 priv fn run_encode(mut lab: Lab, work: Encode) needs { std.sys.Fs, std.sys.Process } fails { Failed } {
     let input = load_input(mut lab, work.input)?
     let dict: Vec<u8> = if work.dict is .Some(source) { load_input(mut lab, source)? } else { [] }
-    let e = encode(input, dict, work.opts, work.calls)?
+    let e = encode(input, dict, work.opts, work.calls)
     let size = e.stream.len()
     match work.size {
         .Any => {}
         .Exactly(n) => if size != n { fail Failed { why: "$size bytes, and must be $n" } }
         .AtMost(n) => if size > n { fail Failed { why: "$size bytes, and must be $n at most" } }
         .LikeWhole => {
-            let whole = encode(input, dict, work.opts, .Whole)?.stream.len()
+            let whole = encode(input, dict, work.opts, .Whole).stream.len()
             if size > whole + whole / 15 + 100 { fail Failed { why: "$size bytes, and $whole at once" } }
         }
     }
@@ -70,49 +70,47 @@ pub struct Encoded { pub stream: Vec<u8>, pub flushes: Vec<Flushed> }
 pub struct Flushed { pub written: u64, pub read: u64 }
 
 /// Compresses `input` with the calls of `calls`.
-priv fn encode(input: [u8], dict: [u8], opts: brotli_encode.EncodeOptions, calls: Calls) -> Encoded fails { Failed } {
+priv fn encode(input: [u8], dict: [u8], opts: brotli_encode.EncodeOptions, calls: Calls) -> Encoded {
     let stream: Vec<u8> = []
     let flushes: Vec<Flushed> = []
     let d = brotli_encode.Dict.raw_content(dict)
     // Emptied before each call, as the caller may do.
     let piece: Vec<u8> = []
-    try {
-        if calls is .Whole {
-            stream = if dict.len() == 0 { brotli_encode.compress_with_options(input, opts) } else { brotli_encode.compress_with_dict_options(input, d, opts) }
-            return Encoded { stream, flushes }
-        }
-        let e = if dict.len() == 0 { brotli_encode.Encoder.with_options(opts) } else { brotli_encode.Encoder.with_dict(opts, d) }
-        let at: u64 = 0
-        let i: u64 = 0
-        loop {
-            let cut = match calls {
-                .Whole => break
-                .Push { size, flush } => {
-                    if at == input.len() { break }
-                    Cut { size, flush }
-                }
-                .Cuts(cuts) => {
-                    if i > cuts.len() { break }
-                    if i < cuts.len() { cuts[i] } else { Cut { size: input.len(), flush: false } }
-                }
+    if calls is .Whole {
+        stream = if dict.len() == 0 { brotli_encode.compress_with_options(input, opts) } else { brotli_encode.compress_with_dict_options(input, d, opts) }
+        return Encoded { stream, flushes }
+    }
+    let e = if dict.len() == 0 { brotli_encode.Encoder.with_options(opts) } else { brotli_encode.Encoder.with_dict(opts, d) }
+    let at: u64 = 0
+    let i: u64 = 0
+    loop {
+        let cut = match calls {
+            .Whole => break
+            .Push { size, flush } => {
+                if at == input.len() { break }
+                Cut { size, flush }
             }
-            let end = at + std.num.min(cut.size, input.len() - at)
-            piece.clear()
-            e.push(input[at..end], mut piece)?
-            stream.push_bytes(piece)
-            at = end
-            i += 1
-            if cut.flush {
-                piece.clear()
-                e.flush(mut piece)?
-                stream.push_bytes(piece)
-                flushes.push(Flushed { written: stream.len(), read: at })
+            .Cuts(cuts) => {
+                if i > cuts.len() { break }
+                if i < cuts.len() { cuts[i] } else { Cut { size: input.len(), flush: false } }
             }
         }
+        let end = at + std.num.min(cut.size, input.len() - at)
         piece.clear()
-        e.finish(mut piece)?
+        e.push(input[at..end], mut piece)
         stream.push_bytes(piece)
-    } catch { e => fail Failed { why: "the encoder: $e" } }
+        at = end
+        i += 1
+        if cut.flush {
+            piece.clear()
+            e.flush(mut piece)
+            stream.push_bytes(piece)
+            flushes.push(Flushed { written: stream.len(), read: at })
+        }
+    }
+    piece.clear()
+    e.finish(mut piece)
+    stream.push_bytes(piece)
     Encoded { stream, flushes }
 }
 
@@ -202,22 +200,20 @@ priv fn check_memory(opts: brotli_encode.EncodeOptions, dict: bool, warm_up: u64
     let out: Vec<u8> = []
     let total: u64 = 0
     let (before, after) = (0u64, 0u64)
-    try {
-        while total < warm_up + more {
-            if before == 0 && total >= warm_up { before = std.perf.rss_bytes() ?? 0 }
-            let at: u64 = 0
-            while at < piece.len() {
-                out.clear()
-                e.push(piece[at..std.num.min(at + 65536, piece.len())], mut out)?
-                at += 65536
-            }
-            total += piece.len()
+    while total < warm_up + more {
+        if before == 0 && total >= warm_up { before = std.perf.rss_bytes() ?? 0 }
+        let at: u64 = 0
+        while at < piece.len() {
+            out.clear()
+            e.push(piece[at..std.num.min(at + 65536, piece.len())], mut out)
+            at += 65536
         }
-        // Before the end, because Blood frees the encoder after its last use.
-        after = std.perf.rss_bytes() ?? 0
-        out.clear()
-        e.finish(mut out)?
-    } catch { e => fail Failed { why: "$e" } }
+        total += piece.len()
+    }
+    // Before the end, because Blood frees the encoder after its last use.
+    after = std.perf.rss_bytes() ?? 0
+    out.clear()
+    e.finish(mut out)
     if before == 0 || after == 0 { fail Failed { why: "the system does not say how much memory there is in use" } }
     // It does not grow at all, but for what the allocator does.
     if after > before + (256 << 10) { fail Failed { why: "from ${before >> 10} to ${after >> 10} KiB with ${more >> 10} KiB more of input" } }
