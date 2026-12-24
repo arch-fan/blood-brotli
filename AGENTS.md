@@ -25,6 +25,8 @@ this repository.
 - Use `tools/blood` instead of `blood`, always. It sets Zig as the C compiler and keeps
   the caches in `target/`.
 - The library is pure Blood: no FFI, no C and no capabilities (`caps: []`).
+- `pub` is only for `lib.blood`. In `encoder/`, everything is `priv` but for what Blood 0.0.22 does not let
+  other files use then: methods, their types, and what another namespace needs. Those go without a mark.
 - The official decoder, `brotli`, is a dependency of the tests only.
 - Google's brotli is a tool for tests only. Do not copy its files here.
 - Blood reads every folder here except those that start with a dot, `target/` included, and

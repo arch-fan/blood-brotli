@@ -1,16 +1,13 @@
 /// Prefix codes, the way deflate and brotli number them.
 namespace brotli_encode.prefix
 
-/// The most symbols an alphabet has.
-pub const MOST: u64 = 704
-
 /// Low bits of a leaf, with its symbol; the rest is its count.
-const SYMBOL_BITS: u64 = 16
+priv const SYMBOL_BITS: u64 = 16
 
 /// Which of the 64 counts from `at` on are not 0, a bit for each one. There may be fewer.
 @inline
 @overflow(wrap)
-pub fn which(counts: [u32], at: u64) -> u64 {
+fn which(counts: [u32], at: u64) -> u64 {
     let out: u64 = 0
     if at + 64 > counts.len() {
         for k in at..counts.len() { if counts[k] > 0 { out |= 1 << (k - at) } }
@@ -30,7 +27,7 @@ pub fn which(counts: [u32], at: u64) -> u64 {
 /// Which of the 64 lengths from `at` on are not 0, as [[which]].
 @inline
 @overflow(wrap)
-fn which_lengths(lengths: [u8], at: u64) -> u64 {
+priv fn which_lengths(lengths: [u8], at: u64) -> u64 {
     let out: u64 = 0
     if at + 64 > lengths.len() {
         for k in at..lengths.len() { if lengths[k] > 0 { out |= 1 << (k - at) } }
@@ -43,13 +40,13 @@ fn which_lengths(lengths: [u8], at: u64) -> u64 {
 }
 
 /// How many symbols have room in what stays small.
-const FEW: u64 = 64
+priv const FEW: u64 = 64
 
 /// Sets `out` to the code lengths that make a short message, none over `limit`: the shortest one
 /// if the limit doesn't matter. Absent symbols get 0, and a symbol alone gets 1. Returns how many
-/// symbols there are.
+/// symbols there are, which can't be over 704 or `2^limit`. `limit` can't be over 15.
 @overflow(wrap)
-pub fn lengths(counts: [u32], limit: u64, mut out: [u8]) -> u64 {
+fn lengths(counts: [u32], limit: u64, mut out: [u8]) -> u64 {
     let n: u64 = 0
     let from: u64 = 0
     while from < counts.len() {
@@ -71,7 +68,7 @@ pub fn lengths(counts: [u32], limit: u64, mut out: [u8]) -> u64 {
 
 /// What [[lengths]] does, with room for the symbols there are in `leaves` and `nodes`.
 @overflow(wrap)
-fn lengths_in(counts: [u32], limit: u64, mut out: [u8], mut leaves: [u64], mut nodes: [u64]) {
+priv fn lengths_in(counts: [u32], limit: u64, mut out: [u8], mut leaves: [u64], mut nodes: [u64]) {
     out.fill(0)
     // The leaves, lightest first.
     let n: u64 = 0
@@ -140,7 +137,7 @@ fn lengths_in(counts: [u32], limit: u64, mut out: [u8], mut leaves: [u64], mut n
 }
 
 @overflow(wrap)
-fn insertion_sort(mut xs: [u64], n: u64) {
+priv fn insertion_sort(mut xs: [u64], n: u64) {
     for i in 1..n {
         let x = xs[i]
         let k = i
@@ -154,7 +151,7 @@ fn insertion_sort(mut xs: [u64], n: u64) {
 
 /// Sorts by counts of up to `bits` bits, with room in `other`. Leaves with the same one stay in order.
 @overflow(wrap)
-fn radix_sort(mut xs: [u64], mut other: [u64], n: u64, bits: u64) {
+priv fn radix_sort(mut xs: [u64], mut other: [u64], n: u64, bits: u64) {
     let shift = SYMBOL_BITS
     while shift < SYMBOL_BITS + bits {
         let starts = [0u32; 256]
@@ -177,12 +174,12 @@ fn radix_sort(mut xs: [u64], mut other: [u64], n: u64, bits: u64) {
 }
 
 /// How far up a word of [[words]] has its length.
-pub const LENGTH_SHIFT: u64 = 16
+priv const LENGTH_SHIFT: u64 = 16
 
 /// Sets `out` to the canonical codes for `lengths`, each one with its length [[LENGTH_SHIFT]] bits
 /// up. The bits are reversed: the first one goes lowest.
 @overflow(wrap)
-pub fn words(lengths: [u8], mut out: [u32]) {
+fn words(lengths: [u8], mut out: [u32]) {
     let used = [0u32; 16]
     let size = std.num.min(lengths.len(), out.len())
     let some = lengths[0..size]
@@ -215,7 +212,7 @@ pub fn words(lengths: [u8], mut out: [u32]) {
 
 /// What a message with these counts takes in code words, without the code itself.
 @overflow(wrap)
-pub fn size(counts: [u32], lengths: [u8]) -> u64 {
+fn size(counts: [u32], lengths: [u8]) -> u64 {
     let bits: u64 = 0
     for i in 0..counts.len() { bits += counts[i].to_u64() * lengths[i].to_u64() }
     bits

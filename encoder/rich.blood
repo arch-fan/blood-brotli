@@ -3,15 +3,15 @@
 namespace brotli_encode.core
 
 /// How many contexts literals have, times the literals.
-const CONTEXTS: u64 = 64 * 256
+priv const CONTEXTS: u64 = 64 * 256
 /// With fewer literals than this there is one code, and up to so many, every four contexts are one.
-const RICH_LEAST: u64 = 1024
-const RICH_FEW: u64 = 6000
+priv const RICH_LEAST: u64 = 1024
+priv const RICH_FEW: u64 = 6000
 /// Most types of blocks, and most codes.
-const RICH_TYPES: u64 = 128
-const RICH_CODES: u64 = 256
+priv const RICH_TYPES: u64 = 128
+priv const RICH_CODES: u64 = 256
 /// How many there may be before those of different types are joined.
-const RICH_JOINED: u64 = 512
+priv const RICH_JOINED: u64 = 512
 
 /// What is kept to write literals.
 struct Rich {
@@ -26,7 +26,7 @@ struct Rich {
 fn Rich.new() -> Rich { Rich { symbols: [], counts: [], merger: Merger.new() } }
 
 /// Makes room for `taken` literals.
-fn Rich.fit(mut r: Rich, taken: u64) {
+priv fn Rich.fit(mut r: Rich, taken: u64) {
     if r.counts.is_empty() { r.counts = Vec.filled(RICH_CODES * 256, 0u32) }
     if r.symbols.len() >= 2 * taken + 32 { return }
     r.symbols = []
@@ -37,12 +37,12 @@ fn Rich.fit(mut r: Rich, taken: u64) {
 /// Whether text in UTF-8 doesn't have this byte.
 @inline(always)
 @overflow(wrap)
-fn is_odd(b: u8) -> bool { b < 9 || b >= 0xf5 || b - 14 < 18 }
+priv fn is_odd(b: u8) -> bool { b < 9 || b >= 0xf5 || b - 14 < 18 }
 
 /// Whether there are few bytes that text in UTF-8 doesn't have.
 @inline(never)
 @overflow(wrap)
-fn is_text(bytes: [u8]) -> bool {
+priv fn is_text(bytes: [u8]) -> bool {
     let odd: u64 = 0
     // Some of them are enough.
     for i in 0..bytes.len() / 4 { odd += if is_odd(bytes[4 * i]) { 1 } else { 0 } }
@@ -50,7 +50,7 @@ fn is_text(bytes: [u8]) -> bool {
 }
 
 /// Whether all the bytes come about as often, so that no code makes them shorter.
-fn is_noise(bytes: [u8]) -> bool {
+priv fn is_noise(bytes: [u8]) -> bool {
     let counts = [0u32; 256]
     count_bytes(bytes, mut counts)
     brotli_encode.cost.entropy(counts) / 99 > (bytes.len() * 8 << brotli_encode.cost.LOG_BITS) / 100
@@ -60,7 +60,7 @@ fn is_noise(bytes: [u8]) -> bool {
 /// in `mask`. `before` has the two bytes before the literals of each op.
 @inline(never)
 @overflow(wrap)
-fn put_contexts(
+priv fn put_contexts(
     ops: [u8], before: [u16], literals: [u8], taken: u64, first: [u8; 256], second: [u8; 256], mask: u8, mut symbols: [u8],
 ) {
     if before.len() < ops.len() / OP_BYTES || literals.len() < taken + 1 || symbols.len() < 2 * taken + 4 { return }
@@ -89,7 +89,7 @@ fn put_contexts(
 /// Counts the `n` symbols from `at` on.
 @inline(never)
 @overflow(wrap)
-fn count_symbols(symbols: [u8], at: u64, n: u64, mut counts: [u32]) {
+priv fn count_symbols(symbols: [u8], at: u64, n: u64, mut counts: [u32]) {
     if counts.len() < CONTEXTS { return }
     for i in at..at + n { counts[std.bytes.load_u16_le(symbols, 2 * i).to_u64() & (CONTEXTS - 1)] += 1 }
 }
@@ -97,7 +97,7 @@ fn count_symbols(symbols: [u8], at: u64, n: u64, mut counts: [u32]) {
 /// Puts the code of each context where the context was.
 @inline(never)
 @overflow(wrap)
-fn name_symbols(mut symbols: [u8], at: u64, n: u64, group: [u32]) {
+priv fn name_symbols(mut symbols: [u8], at: u64, n: u64, group: [u32]) {
     if group.len() < 64 { return }
     for i in at..at + n {
         let symbol = std.bytes.load_u16_le(symbols, 2 * i).to_u64()
@@ -155,7 +155,7 @@ fn Rich.put(
 /// About how many bits, times 2^16, it takes to write literals that come so often, with a code for
 /// each 256 counts.
 @overflow(wrap)
-fn rows_size(counts: Vec<u32>) -> u64 {
+priv fn rows_size(counts: Vec<u32>) -> u64 {
     let bits: u64 = 0
     for from in 0..counts.len() / 256 { bits += population(counts.view_of()[from * 256..(from + 1) * 256]) }
     bits
@@ -163,7 +163,7 @@ fn rows_size(counts: Vec<u32>) -> u64 {
 
 /// Which code each context of each type of block has. Leaves all the counts at 0.
 @overflow(wrap)
-fn Rich.codes(mut r: Rich, blocks: Blocks, mode: u64, across: bool) -> Groups {
+priv fn Rich.codes(mut r: Rich, blocks: Blocks, mode: u64, across: bool) -> Groups {
     r.merger.clear()
     // The histogram of each context, or none.
     let own: Vec<u32> = Vec.filled(blocks.count * 64, NEVER)
@@ -219,7 +219,7 @@ fn Rich.codes(mut r: Rich, blocks: Blocks, mode: u64, across: bool) -> Groups {
 
 /// How far the writing of a meta-block got.
 @derive(Copy)
-struct Written {
+priv struct Written {
     /// The next op, and how many literals the one before still has.
     op: u64
     left: u64
@@ -233,7 +233,7 @@ struct Written {
 /// Writes ops until there are no more, or `most` literals and there is another one.
 @inline(never)
 @overflow(wrap)
-fn put_until(
+priv fn put_until(
     ops: [u8], symbols: [u8], slab: [u32], words: [u32], most: u64, mut state: Written, mut place: brotli_encode.bits.Place, mut buf: [u8], mut out: Vec<u8>,
 ) {
     if slab.len() < OPS_SIZE || buf.len() < brotli_encode.bits.LEAST || words.len() < 1 << 16 { return }
@@ -284,7 +284,7 @@ fn put_until(
 /// The words of the first `left` of four literals together, and how many bits they have.
 @inline(always)
 @overflow(wrap)
-fn four_symbols(words: [u32], four: u64, left: u64) -> (u64, u64) {
+priv fn four_symbols(words: [u32], four: u64, left: u64) -> (u64, u64) {
     let a = words[four & 0xffff].to_u64()
     let b = words[(four >> 16) & 0xffff].to_u64()
     let c = words[(four >> 32) & 0xffff].to_u64()
@@ -296,14 +296,14 @@ fn four_symbols(words: [u32], four: u64, left: u64) -> (u64, u64) {
 }
 
 /// The shortest block of literals.
-const BLOCK_LEAST: u64 = 512
+priv const BLOCK_LEAST: u64 = 512
 
 /// Finds blocks of bytes in one pass: each stretch goes on with the code of the one before, or
 /// goes back to the one before that, or takes a new one if that saves
 /// more than `worth` bits.
 @inline(never)
 @overflow(wrap)
-fn split_bytes(bytes: [u8], worth: u64) -> Blocks {
+priv fn split_bytes(bytes: [u8], worth: u64) -> Blocks {
     let n = bytes.len()
     let blocks = Blocks { types: [0], lengths: [0], count: 1 }
     // How often each type has each byte, and n log n of that.
@@ -368,7 +368,7 @@ fn split_bytes(bytes: [u8], worth: u64) -> Blocks {
 /// How much n log n grows when the counts `own` join those of each of the two types.
 @inline(never)
 @overflow(wrap)
-fn grown(own: [u32; 256], a: [u32], a_logs: [u64], b: [u32], b_logs: [u64]) -> (u64, u64) {
+priv fn grown(own: [u32; 256], a: [u32], a_logs: [u64], b: [u32], b_logs: [u64]) -> (u64, u64) {
     if a.len() < 256 || a_logs.len() < 256 || b.len() < 256 || b_logs.len() < 256 { return (0, 0) }
     let first: u64 = 0
     let second: u64 = 0
@@ -385,7 +385,7 @@ fn grown(own: [u32; 256], a: [u32], a_logs: [u64], b: [u32], b_logs: [u64]) -> (
 /// Adds the counts `own` to those of a type.
 @inline(never)
 @overflow(wrap)
-fn absorb(own: [u32; 256], mut counts: [u32], mut logs: [u64]) {
+priv fn absorb(own: [u32; 256], mut counts: [u32], mut logs: [u64]) {
     if counts.len() < 256 || logs.len() < 256 { return }
     for s in 0..256u64 {
         if own[s] == 0 { continue }

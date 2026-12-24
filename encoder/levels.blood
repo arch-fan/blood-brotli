@@ -3,7 +3,7 @@ namespace brotli_encode.core
 
 /// How the literals, commands and distances of a meta-block get their codes.
 @derive(Copy, Eq)
-enum Division {
+priv enum Division {
     /// One code for each, without blocks.
     Whole
     /// Blocks found in one pass.
@@ -14,7 +14,7 @@ enum Division {
     Best
 }
 
-struct Settings {
+priv struct Settings {
     /// The most data in a meta-block.
     block: u64
     /// The largest distance.
@@ -48,7 +48,7 @@ struct Settings {
     margin: u32 = 0
 }
 
-const LEVELS: [Settings; 12] = [
+priv const LEVELS: [Settings; 12] = [
     Settings { block: 3 << 15, reach: (1 << 17) - 16 }
     Settings { block: 1 << 15, reach: (1 << 18) - 16 }
     Settings { block: 1 << 15 }
@@ -64,7 +64,7 @@ const LEVELS: [Settings; 12] = [
 ]
 
 /// What levels up to 9 do with a dictionary from the caller.
-const GIVEN: [Settings; 10] = [
+priv const GIVEN: [Settings; 10] = [
     Settings { block: 1 << 17, division: .Whole, bits: 14, width: 5, recents: 1, patience: 32 }
     Settings { block: 1 << 17, division: .Whole, bits: 16, width: 5, recents: 1, patience: 64 }
     Settings { block: 1 << 17, division: .Whole, bits: 16, width: 5, recents: 1, delays: 1, words: true }
@@ -78,6 +78,6 @@ const GIVEN: [Settings; 10] = [
 ]
 
 /// What to do for `level` with the caller's dictionary, if there is one.
-fn level_for(level: u8, shared: Shared) -> Settings {
+priv fn level_for(level: u8, shared: Shared) -> Settings {
     if level < 10 && !shared.bytes.is_empty() { GIVEN[level.to_u64()].clone() } else { LEVELS[level.to_u64()].clone() }
 }

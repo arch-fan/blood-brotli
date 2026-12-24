@@ -69,6 +69,9 @@ each one a `dict.clone()`, which takes much less than making it again.
 The names and shapes are those of `std.compress.gzip` and `std.compress.zstd`. Those two take levels and
 windows out of range as the nearest one, instead of refusing them.
 
+All the API is in [`lib.blood`](lib.blood). What is in `encoder/` is not part of it, and may change in any
+version.
+
 ## Levels
 
 | Levels | How they work | Good for |

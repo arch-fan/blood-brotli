@@ -4,15 +4,15 @@
 namespace brotli_encode.core
 
 /// Points for each byte that a copy saves, and what it loses for each bit of its distance.
-const BYTE_POINTS: i64 = 135
-const BIT_POINTS: i64 = 30
+priv const BYTE_POINTS: i64 = 135
+priv const BIT_POINTS: i64 = 30
 /// The points a copy needs, and those it needs over the one before to wait for it.
-const LEAST_POINTS: i64 = 100
-const WAIT_POINTS: i64 = 175
+priv const LEAST_POINTS: i64 = 100
+priv const WAIT_POINTS: i64 = 175
 
 /// A copy, and how good it is.
 @derive(Copy)
-struct Found {
+priv struct Found {
     points: i64
     len: u64
     distance: u64
@@ -38,19 +38,19 @@ fn Greedy.new(move how: Settings, size: u64) -> Greedy {
 /// The distances that the codes 0 to 15 stand for. Those under 1 wrap to very large ones.
 @inline
 @overflow(wrap)
-fn near_distances(recent: [u32; 4]) -> [u64; 16] {
+priv fn near_distances(recent: [u32; 4]) -> [u64; 16] {
     let out = [0u64; 16]
     for k in 0..16u64 { out[k] = (recent[RECENT[k].to_u64()].to_i64() + RECENT_ADDS[k].to_i64()).to_u64() }
     out
 }
 
 /// What each of the codes 0 to 15 loses against the first one.
-const NEAR_LOSES: [u8; 16] = [0, 39, 43, 43, 49, 49, 51, 51, 53, 53, 43, 43, 45, 45, 47, 47]
+priv const NEAR_LOSES: [u8; 16] = [0, 39, 43, 43, 49, 49, 51, 51, 53, 53, 43, 43, 45, 45, 47, 47]
 
 /// The best copy for `data[at..end]`, if one has more than the least points. Then `at` can be
 /// found too.
 @overflow(wrap)
-fn Greedy.look(mut g: Greedy, shared: Shared, data: [u8], at: u64, end: u64, reach: u64, distances: [u64; 16]) -> Found {
+priv fn Greedy.look(mut g: Greedy, shared: Shared, data: [u8], at: u64, end: u64, reach: u64, distances: [u64; 16]) -> Found {
     let best = Found { points: LEAST_POINTS, len: 0, distance: 0, word: 0 }
     let limit = end - at
     let near = std.num.min(at, reach)
@@ -107,7 +107,7 @@ fn Greedy.look(mut g: Greedy, shared: Shared, data: [u8], at: u64, end: u64, rea
 /// The best word for the start of `text`, whole or without its last bytes, if it is better than
 /// `best`. `base` is the distance of the first word.
 @overflow(wrap)
-fn quick_word(text: [u8], base: u64, best: Found) -> Found {
+priv fn quick_word(text: [u8], base: u64, best: Found) -> Found {
     let out = best
     let first = std.bytes.load_u32_le(text, 0)
     let slot = word_hash(first)

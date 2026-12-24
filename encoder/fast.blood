@@ -4,33 +4,33 @@
 namespace brotli_encode.core
 
 /// Copies are at least this long, and only so much is hashed.
-const FAST_LEAST: u64 = 6
+priv const FAST_LEAST: u64 = 6
 /// Matching stops this many bytes before the end, to read a little after any copy.
-const FAST_MARGIN: u64 = 16
+priv const FAST_MARGIN: u64 = 16
 
 /// Everything that the loop looks up is in one block of memory, to have one address in a register
 /// and no checks: any 15-bit index is good. It starts with the last position of each hash, and
 /// these come after them:
-const FAST_BITS: u64 = 14
+priv const FAST_BITS: u64 = 14
 /// how often each command came, by insert code << 5 | copy code, plus [[IMPLIED]] if it implies the
 /// last distance,
-const FAST_SEEN: u64 = 1 << FAST_BITS
-const IMPLIED: u64 = 1 << 10
+priv const FAST_SEEN: u64 = 1 << FAST_BITS
+priv const IMPLIED: u64 = 1 << 10
 /// their words,
-const FAST_WORDS: u64 = FAST_SEEN + (1 << 11)
+priv const FAST_WORDS: u64 = FAST_SEEN + (1 << 11)
 /// the words of the literals,
-const FAST_LITERALS: u64 = FAST_WORDS + (1 << 11)
+priv const FAST_LITERALS: u64 = FAST_WORDS + (1 << 11)
 /// for commands without literals, how often each copy length under 256 came,
-const FAST_BARE_SEEN: u64 = FAST_LITERALS + 256
+priv const FAST_BARE_SEEN: u64 = FAST_LITERALS + 256
 /// and their words with the extra bits, with how many they are << 24,
-const FAST_BARE_WORDS: u64 = FAST_BARE_SEEN + 256
+priv const FAST_BARE_WORDS: u64 = FAST_BARE_SEEN + 256
 /// and how often each distance symbol came, and their words.
-const FAST_FAR_SEEN: u64 = FAST_BARE_WORDS + 256
-const FAST_FAR_WORDS: u64 = FAST_FAR_SEEN + 64
-const FAST_SIZE: u64 = 1 << 15
+priv const FAST_FAR_SEEN: u64 = FAST_BARE_WORDS + 256
+priv const FAST_FAR_WORDS: u64 = FAST_FAR_SEEN + 64
+priv const FAST_SIZE: u64 = 1 << 15
 
 /// Up to so many bytes, all are counted for the code of the literals.
-const FAST_COUNTED: u64 = 1 << 14
+priv const FAST_COUNTED: u64 = 1 << 14
 
 struct Fast {
     hash_shift: u64
@@ -45,12 +45,12 @@ struct Fast {
 }
 
 /// Meta-blocks that have the same codes for commands and distances.
-const FAST_TURNS: u64 = 3
+priv const FAST_TURNS: u64 = 3
 /// Bytes for the codes, as they are written.
-const FAST_HEADER: u64 = 512
+priv const FAST_HEADER: u64 = 512
 
 /// The codes for commands and distances to start with.
-struct FastStart {
+priv struct FastStart {
     /// The codes, as they are written, and how many bits that takes.
     header: [u8; 512]
     bits: u64
@@ -58,16 +58,16 @@ struct FastStart {
 }
 
 /// What the slab has from [[FAST_WORDS]], [[FAST_BARE_WORDS]] and [[FAST_FAR_WORDS]] on.
-struct FastCodes {
+priv struct FastCodes {
     commands: [u32; 1280]
     bare: [u32; 256]
     far: [u32; 64]
 }
 
-const FAST_START: FastStart = fast_start()
+priv const FAST_START: FastStart = fast_start()
 
 @overflow(wrap)
-fn fast_start() -> FastStart {
+priv fn fast_start() -> FastStart {
     // About how often text has each insert and each copy.
     let inserts: [u32; 24] = [60, 40, 25, 18, 14, 11, 16, 13, 18, 13, 16, 11, 11, 6, 6, 3, 3, 2, 1, 1, 1, 1, 1, 1]
     let copies: [u32; 24] = [0, 0, 0, 60, 48, 36, 26, 19, 26, 16, 18, 9, 9, 4, 4, 2, 2, 1, 1, 1, 1, 1, 1, 1]
@@ -92,7 +92,7 @@ fn fast_start() -> FastStart {
 /// Writes codes for commands and distances that came so often, and sets their words. The ones for
 /// commands go by insert code << 5 | copy code, plus [[IMPLIED]].
 @overflow(wrap)
-fn fast_codes(commands: [u32], distances: [u32], mut w: brotli_encode.bits.Writer) -> FastCodes {
+priv fn fast_codes(commands: [u32], distances: [u32], mut w: brotli_encode.bits.Writer) -> FastCodes {
     // Any may come, even if it didn't before.
     let counts = [0u32; 704]
     for s in 0..COMMANDS { counts[s] = commands[SYMBOL_PLACES[s].to_u64()] + 1 }
@@ -112,7 +112,7 @@ fn fast_codes(commands: [u32], distances: [u32], mut w: brotli_encode.bits.Write
 }
 
 /// log2 of how many hashes there are for `size` bytes of data.
-fn fast_bits(size: u64) -> u64 { std.num.clamp(64 - size.leading_zeros(), 9, FAST_BITS) }
+priv fn fast_bits(size: u64) -> u64 { std.num.clamp(64 - size.leading_zeros(), 9, FAST_BITS) }
 
 /// With `2^bits` hashes. None for no bits.
 fn Fast.new(bits: u64) -> Fast {
@@ -173,7 +173,7 @@ fn Fast.put(mut f: Fast, data: [u8], from: u64, to: u64, reach: u64, last: bool,
 
 /// Counts one of every 29 bytes.
 @overflow(wrap)
-fn sample_bytes(bytes: [u8], mut counts: [u32]) {
+priv fn sample_bytes(bytes: [u8], mut counts: [u32]) {
     // Two rows, because adding to the same number again and again is slow.
     let rows = [0u32; 512]
     let at: u64 = 0
@@ -187,7 +187,7 @@ fn sample_bytes(bytes: [u8], mut counts: [u32]) {
 
 /// Writes the codes for commands and distances.
 @overflow(wrap)
-fn Fast.put_header(f: Fast, mut w: brotli_encode.bits.Writer) {
+priv fn Fast.put_header(f: Fast, mut w: brotli_encode.bits.Writer) {
     let at: u64 = 0
     let left = f.bits
     while left > 0 {
@@ -199,14 +199,14 @@ fn Fast.put_header(f: Fast, mut w: brotli_encode.bits.Writer) {
 }
 
 /// Takes the codes to start with.
-fn Fast.start(mut f: Fast) {
+priv fn Fast.start(mut f: Fast) {
     let header = f.header.view_of_mut()
     let _ = header.copy_from(FAST_START.header)
     f.bits = FAST_START.bits
     f.take(FAST_START.codes)
 }
 
-fn Fast.take(mut f: Fast, codes: FastCodes) {
+priv fn Fast.take(mut f: Fast, codes: FastCodes) {
     let commands = f.slab.slice_mut(FAST_WORDS, FAST_WORDS + 1280)
     let _ = commands.copy_from(codes.commands)
     let bare = f.slab.slice_mut(FAST_BARE_WORDS, FAST_BARE_WORDS + 256)
@@ -217,7 +217,7 @@ fn Fast.take(mut f: Fast, codes: FastCodes) {
 
 /// Makes codes for how often each command and distance came, and forgets that.
 @overflow(wrap)
-fn Fast.renew(mut f: Fast) {
+priv fn Fast.renew(mut f: Fast) {
     let commands = [0u32; 1280]
     for i in 0..1280u64 { commands[i] = f.slab[FAST_SEEN + i] }
     for len in FAST_LEAST..SHORT { commands[copy_code(len)] += f.slab[FAST_BARE_SEEN + len] }
@@ -236,17 +236,17 @@ fn Fast.renew(mut f: Fast) {
 
 @inline(always)
 @overflow(wrap)
-fn fast_hash(word: u64, shift: u64) -> u64 { (((word << 16) * 0x9e37_79b1_85eb_ca87) >> shift) & 0x7fff }
+priv fn fast_hash(word: u64, shift: u64) -> u64 { (((word << 16) * 0x9e37_79b1_85eb_ca87) >> shift) & 0x7fff }
 
 /// Whether the first six bytes are equal.
 @inline(always)
 @overflow(wrap)
-fn alike(a: u64, b: u64) -> bool { (a ^ b) << 16 == 0 }
+priv fn alike(a: u64, b: u64) -> bool { (a ^ b) << 16 == 0 }
 
 /// How long the copy at `at` from `back` is, when its first [[FAST_LEAST]] bytes are known to be.
 @inline(always)
 @overflow(wrap)
-fn fast_length(data: [u8], back: u64, at: u64) -> u64 {
+priv fn fast_length(data: [u8], back: u64, at: u64) -> u64 {
     let diff = std.bytes.load_u64_le(data, back + FAST_LEAST) ^ std.bytes.load_u64_le(data, at + FAST_LEAST)
     if diff != 0 { return FAST_LEAST + (diff.trailing_zeros() >> 3) }
     fast_longer(data, back, at)
@@ -254,13 +254,13 @@ fn fast_length(data: [u8], back: u64, at: u64) -> u64 {
 
 @inline(never)
 @overflow(wrap)
-fn fast_longer(data: [u8], back: u64, at: u64) -> u64 { FAST_LEAST + 8 + brotli_encode.matches.common_after(data, back + FAST_LEAST + 8, at + FAST_LEAST + 8) }
+priv fn fast_longer(data: [u8], back: u64, at: u64) -> u64 { FAST_LEAST + 8 + brotli_encode.matches.common_after(data, back + FAST_LEAST + 8, at + FAST_LEAST + 8) }
 
 /// Appends the low `count` bits of `value`, at most 56, at bit `at` of `buf`. The byte there has
 /// the bits before.
 @inline(always)
 @overflow(wrap)
-fn fast_put(mut buf: [u8], mut at: u64, value: u64, count: u64) {
+priv fn fast_put(mut buf: [u8], mut at: u64, value: u64, count: u64) {
     let byte = at >> 3
     std.bytes.store_u64_le_slice(mut buf, byte, buf[byte].to_u64() | (value << (at & 7)))
     at += count
@@ -268,30 +268,30 @@ fn fast_put(mut buf: [u8], mut at: u64, value: u64, count: u64) {
 
 /// Moves the whole bytes of the first `at` bits to `out`, and returns how many bits are left.
 @cold
-fn fast_spill(mut buf: [u8], at: u64, mut out: Vec<u8>) -> u64 {
+priv fn fast_spill(mut buf: [u8], at: u64, mut out: Vec<u8>) -> u64 {
     out.push_bytes(buf[0..at / 8])
     buf[0] = buf[at / 8]
     at % 8
 }
 
 /// Once `buf` has so many bits, it has to be emptied.
-const FAST_FULL: u64 = 1 << 17
+priv const FAST_FULL: u64 = 1 << 17
 
 /// With fewer hashes than usual.
 @inline(never)
-fn fast_small(
+priv fn fast_small(
     data: [u8], from: u64, reach: u64, shift: u64, noise: bool, mut slab: [u32], mut last_distance: u64, mut place: brotli_encode.bits.Place, mut buf: [u8], mut out: Vec<u8>,
 ) { fast_commands(data, from, reach, shift & 63, true, noise, mut slab, mut last_distance, mut place, mut buf, mut out) }
 
 /// Before a meta-block that takes new codes.
 @inline(never)
-fn fast_counted(
+priv fn fast_counted(
     data: [u8], from: u64, reach: u64, noise: bool, mut slab: [u32], mut last_distance: u64, mut place: brotli_encode.bits.Place, mut buf: [u8], mut out: Vec<u8>,
 ) { fast_commands(data, from, reach, 64 - FAST_BITS, true, noise, mut slab, mut last_distance, mut place, mut buf, mut out) }
 
 /// When nobody needs to know how often each command and distance comes.
 @inline(never)
-fn fast_plain(
+priv fn fast_plain(
     data: [u8], from: u64, reach: u64, noise: bool, mut slab: [u32], mut last_distance: u64, mut place: brotli_encode.bits.Place, mut buf: [u8], mut out: Vec<u8>,
 ) { fast_commands(data, from, reach, 64 - FAST_BITS, false, noise, mut slab, mut last_distance, mut place, mut buf, mut out) }
 
@@ -434,7 +434,7 @@ priv fn fast_commands(
 /// Four words together, and how many bits they have.
 @inline(always)
 @overflow(wrap)
-fn fast_four(slab: [u32], four: u64, left: u64) -> (u64, u64) {
+priv fn fast_four(slab: [u32], four: u64, left: u64) -> (u64, u64) {
     let a = slab[FAST_LITERALS + (four & 255)].to_u64()
     let b = slab[FAST_LITERALS + ((four >> 8) & 255)].to_u64()
     let c = slab[FAST_LITERALS + ((four >> 16) & 255)].to_u64()
@@ -453,7 +453,7 @@ fn fast_four(slab: [u32], four: u64, left: u64) -> (u64, u64) {
 /// four go at once. There have to be three more bytes after them, whatever they are.
 @inline(always)
 @overflow(wrap)
-fn fast_literals(data: [u8], from: u64, len: u64, slab: [u32], mut place: u64, mut buf: [u8], mut out: Vec<u8>) {
+priv fn fast_literals(data: [u8], from: u64, len: u64, slab: [u32], mut place: u64, mut buf: [u8], mut out: Vec<u8>) {
     let p = place
     let at = from
     let left = len

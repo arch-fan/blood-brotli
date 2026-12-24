@@ -8,7 +8,7 @@ namespace brotli_encode.matches
 /// `limit` bytes after them.
 @inline
 @overflow(wrap)
-pub fn common(data: [u8], a: u64, b: u64, limit: u64) -> u64 {
+fn common(data: [u8], a: u64, b: u64, limit: u64) -> u64 {
     let n: u64 = 0
     while n + 8 <= limit {
         let diff = std.bytes.load_u64_le(data, a + n) ^ std.bytes.load_u64_le(data, b + n)
@@ -22,7 +22,7 @@ pub fn common(data: [u8], a: u64, b: u64, limit: u64) -> u64 {
 /// How many bytes from `a` and from `b` (the later one) are equal, up to the end of the data.
 @inline(always)
 @overflow(wrap)
-pub fn common_after(data: [u8], a: u64, b: u64) -> u64 {
+fn common_after(data: [u8], a: u64, b: u64) -> u64 {
     let size = data.len()
     let at = b
     let back = b - a
@@ -42,24 +42,24 @@ pub fn common_after(data: [u8], a: u64, b: u64) -> u64 {
 
 @inline
 @overflow(wrap)
-fn hash(word: u32, shift: u32) -> u64 { ((word * 0x9e37_79b1u32) >> shift).to_u64() }
+priv fn hash(word: u32, shift: u32) -> u64 { ((word * 0x9e37_79b1u32) >> shift).to_u64() }
 
 /// Subtracts `by` from each position, which leaves none where there isn't one that late.
-fn shift_all(mut positions: Vec<u32>, by: u32) {
+priv fn shift_all(mut positions: Vec<u32>, by: u32) {
     for p in mut positions { p = if p > by { p - by } else { 0 } }
 }
 
 /// How far two positions are compared to place them in the tree. Longer matches replace each
 /// other, so that long runs stay fast.
-const PLACE: u64 = 128
+priv const PLACE: u64 = 128
 
 /// Two or three bytes from farther than this take more as a copy than as they are.
-const NEAR_TWO: u64 = 128
-const NEAR_THREE: u64 = 2048
+priv const NEAR_TWO: u64 = 128
+priv const NEAR_THREE: u64 = 2048
 
 /// For the slowest level: a binary tree of positions for each hash of four bytes, plus the last
 /// position for each three bytes.
-pub struct Tree {
+struct Tree {
     /// Largest distance.
     window: u64
     /// How many positions are looked at.
@@ -77,7 +77,7 @@ pub struct Tree {
 
 /// A tree for `size` bytes of data, under 4 GiB, that finds copies from up to `window` bytes back and
 /// compares up to `depth` earlier positions with each one. None for no bytes: it can't be given any.
-pub fn Tree.new(size: u64, window: u64, depth: u64) -> Tree {
+fn Tree.new(size: u64, window: u64, depth: u64) -> Tree {
     let slots = tree_slots(size, window)
     let bits = std.num.clamp(slots.trailing_zeros(), 10, 19) - 2
     Tree {
@@ -96,7 +96,7 @@ pub fn Tree.new(size: u64, window: u64, depth: u64) -> Tree {
 fn tree_slots(size: u64, window: u64) -> u64 { 1 << (64 - (std.num.min(size, window) + 1).leading_zeros()) }
 
 /// Follows the data when its first `by` bytes go: a multiple of the size of the window.
-pub fn Tree.shift(mut t: Tree, by: u64) {
+fn Tree.shift(mut t: Tree, by: u64) {
     shift_all(mut t.last3, by.to_u32())
     shift_all(mut t.last4, by.to_u32())
     shift_all(mut t.children, by.to_u32())
@@ -105,7 +105,7 @@ pub fn Tree.shift(mut t: Tree, by: u64) {
 }
 
 /// Puts the positions before `at` that were too near the end of the data in the tree.
-pub fn Tree.catch_up(mut t: Tree, data: [u8], at: u64) {
+fn Tree.catch_up(mut t: Tree, data: [u8], at: u64) {
     let none: Vec<u64> = []
     while t.next < at && t.next + PLACE <= data.len() {
         let next = t.next
@@ -117,7 +117,7 @@ pub fn Tree.catch_up(mut t: Tree, data: [u8], at: u64) {
 /// distance: each one is longer and farther than the one before. Then `at` can be found too.
 /// Positions have to come in order, without gaps. `whole` tells that no data comes later.
 @overflow(wrap)
-pub fn Tree.find(mut t: Tree, data: [u8], at: u64, end: u64, whole: bool, mut out: Vec<u64>) {
+fn Tree.find(mut t: Tree, data: [u8], at: u64, end: u64, whole: bool, mut out: Vec<u64>) {
     if at + 4 > data.len() { return }
     let word = std.bytes.load_u32_le(data, at)
     let best: u64 = 1
@@ -142,7 +142,7 @@ pub fn Tree.find(mut t: Tree, data: [u8], at: u64, end: u64, whole: bool, mut ou
 /// The last position before `at` with the same two bytes, plus one, or 0 if it is not one of the last
 /// [[NEAR_TWO]]. Looking at all of them takes less than a table with room for every two bytes.
 @overflow(wrap)
-fn last_two(data: [u8], at: u64) -> u32 {
+priv fn last_two(data: [u8], at: u64) -> u32 {
     let first = std.simd.u8x32.splat(data[at])
     let second = std.simd.u8x32.splat(data[at + 1])
     let stop = at - std.num.min(at, NEAR_TWO)
@@ -162,7 +162,7 @@ fn last_two(data: [u8], at: u64) -> u32 {
 
 /// Makes `at` a position that can be found, without looking for matches.
 @overflow(wrap)
-pub fn Tree.skip(mut t: Tree, data: [u8], at: u64, whole: bool) {
+fn Tree.skip(mut t: Tree, data: [u8], at: u64, whole: bool) {
     if at + 4 > data.len() || (at + PLACE > data.len() && !whole) { return }
     let word = std.bytes.load_u32_le(data, at)
     t.last3[hash(word << 8, t.hash_shift)] = at.to_u32() + 1
@@ -175,7 +175,7 @@ pub fn Tree.skip(mut t: Tree, data: [u8], at: u64, whole: bool) {
 /// The order in the tree is that of the first [[PLACE]] bytes, so a position with fewer can't be
 /// in it while more may come: it only looks, and waits for `catch_up`.
 @overflow(wrap)
-fn Tree.place(mut t: Tree, data: [u8], at: u64, word: u32, limit: u64, best: u64, whole: bool, mut out: Vec<u64>) {
+priv fn Tree.place(mut t: Tree, data: [u8], at: u64, word: u32, limit: u64, best: u64, whole: bool, mut out: Vec<u64>) {
     let longest = best
     let slot = hash(word, t.hash_shift)
     let seen = t.last4[slot].to_u64()
@@ -238,7 +238,7 @@ fn Tree.place(mut t: Tree, data: [u8], at: u64, word: u32, limit: u64, best: u64
 }
 
 /// For the levels up to 9 with a dictionary from the caller: the last few positions for each hash.
-pub struct Table {
+struct Table {
     // How many bytes the hash leaves out of eight, in bits.
     width_shift: u64
     hash_shift: u64
@@ -255,14 +255,14 @@ pub struct Table {
 }
 
 /// Bytes after a position that [[Table]] looks at.
-pub const HASHED: u64 = 8
+const HASHED: u64 = 8
 
 /// Up to this much data, a [[Table]] has a chain. With more, jumping all over it takes longer.
-const CHAINED: u64 = 1 << 17
+priv const CHAINED: u64 = 1 << 17
 
 /// A table for `size` bytes of data, or somewhat more, with up to `2^most_bits` hashes of `width` bytes and
 /// `2^ways_log` positions for each.
-pub fn Table.for_size(size: u64, most_bits: u64, ways_log: u64, width: u64) -> Table {
+fn Table.for_size(size: u64, most_bits: u64, ways_log: u64, width: u64) -> Table {
     let bits = table_bits(size, most_bits)
     let chained = ways_log > 1 && size <= CHAINED
     Table {
@@ -279,7 +279,7 @@ pub fn Table.for_size(size: u64, most_bits: u64, ways_log: u64, width: u64) -> T
 /// log2 of how many hashes a [[Table]] has for `size` bytes.
 fn table_bits(size: u64, most: u64) -> u64 { std.num.min(most, std.num.max(64 - size.leading_zeros(), 8)) }
 
-pub fn Table.shift(mut t: Table, by: u64) {
+fn Table.shift(mut t: Table, by: u64) {
     shift_all(mut t.slots, by.to_u32())
     let left = t.chain.len() - std.num.min(by, t.chain.len())
     for i in 0..left { t.chain[i] = t.chain[by + i] }
@@ -290,7 +290,7 @@ pub fn Table.shift(mut t: Table, by: u64) {
 /// The hash of the bytes at `at`, which has [[HASHED]] bytes after it.
 @inline
 @overflow(wrap)
-pub fn Table.hash(t: Table, data: [u8], at: u64) -> u64 {
+fn Table.hash(t: Table, data: [u8], at: u64) -> u64 {
     ((std.bytes.load_u64_le(data, at) << t.width_shift) * 0x9e37_79b9_7f4a_7c15) >> t.hash_shift
 }
 
@@ -298,7 +298,7 @@ pub fn Table.hash(t: Table, data: [u8], at: u64) -> u64 {
 /// `back` is not 0.
 @inline
 @overflow(wrap)
-pub fn Table.seen_before(t: Table, hash: u64, back: u64, later: u64) -> u64 {
+fn Table.seen_before(t: Table, hash: u64, back: u64, later: u64) -> u64 {
     if t.chained && back > 0 { return t.chain[later - 1].to_u64() }
     if t.chained || t.ways_log == 0 { return t.slots[hash].to_u64() }
     let turn = (t.given[hash].to_u64() - 1 - back) & ((1 << t.ways_log) - 1)
@@ -308,7 +308,7 @@ pub fn Table.seen_before(t: Table, hash: u64, back: u64, later: u64) -> u64 {
 /// Makes `at` the last position of `hash`. Positions come in order.
 @inline
 @overflow(wrap)
-pub fn Table.put(mut t: Table, hash: u64, at: u64) {
+fn Table.put(mut t: Table, hash: u64, at: u64) {
     if t.chained {
         // Those that were left out.
         for _ in t.chain.len()..at { t.chain.push(0) }
@@ -327,7 +327,7 @@ pub fn Table.put(mut t: Table, hash: u64, at: u64) {
 
 /// What a dictionary has, by hashes of four and of sixteen bytes. The long ones find where a
 /// long copy starts even if its first bytes are everywhere, as in DNA.
-pub struct Index {
+struct Index {
     hash_shift: u32
     last4: Vec<u32>
     // The position before with the same hash of four bytes.
@@ -335,7 +335,7 @@ pub struct Index {
     first16: Vec<u32>
 }
 
-pub fn Index.new(bytes: [u8]) -> Index {
+fn Index.new(bytes: [u8]) -> Index {
     if bytes.len() < 4 { return Index { hash_shift: 0, last4: [], chain: [], first16: [] } }
     let bits = std.num.clamp(64 - bytes.len().leading_zeros(), 8, 20)
     let i = Index {
@@ -358,7 +358,7 @@ pub fn Index.new(bytes: [u8]) -> Index {
 
 @inline
 @overflow(wrap)
-fn hash16(data: [u8], at: u64, shift: u32) -> u64 {
+priv fn hash16(data: [u8], at: u64, shift: u32) -> u64 {
     let mixed = std.bytes.load_u64_le(data, at) * 0x9e37_79b9_7f4a_7c15 ^ std.bytes.load_u64_le(data, at + 8)
     (mixed * 0xd6e8_feb8_6659_fd93) >> (shift + 31).to_u64()
 }
@@ -366,7 +366,7 @@ fn hash16(data: [u8], at: u64, shift: u32) -> u64 {
 /// How many bytes from `a` in `other` and from `b` in `data` are equal, up to `limit`.
 @inline
 @overflow(wrap)
-pub fn common_with(other: [u8], a: u64, data: [u8], b: u64, limit: u64) -> u64 {
+fn common_with(other: [u8], a: u64, data: [u8], b: u64, limit: u64) -> u64 {
     let most = std.num.min(limit, other.len() - a)
     let n: u64 = 0
     while n + 8 <= most {
@@ -382,7 +382,7 @@ pub fn common_with(other: [u8], a: u64, data: [u8], b: u64, limit: u64) -> u64 {
 /// from the end of `bytes` it starts. Looks at up to `depth` places, and returns 0 if none has
 /// more than `best` bytes.
 @overflow(wrap)
-pub fn Index.find(i: Index, bytes: [u8], data: [u8], at: u64, end: u64, depth: u64, best: u64) -> u64 {
+fn Index.find(i: Index, bytes: [u8], data: [u8], at: u64, end: u64, depth: u64, best: u64) -> u64 {
     if at + 4 > end || bytes.len() < 4 { return 0 }
     let limit = end - at
     let longest = std.num.max(best, 3)

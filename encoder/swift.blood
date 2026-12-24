@@ -2,15 +2,15 @@
 namespace brotli_encode.core
 
 /// Copies are at least this long, and only so much is hashed.
-const SWIFT_LEAST: u64 = 5
+priv const SWIFT_LEAST: u64 = 5
 
 @inline(always)
 @overflow(wrap)
-fn swift_alike(a: u64, b: u64) -> bool { (a ^ b) << 24 == 0 }
+priv fn swift_alike(a: u64, b: u64) -> bool { (a ^ b) << 24 == 0 }
 
 @inline(always)
 @overflow(wrap)
-fn swift_length(data: [u8], back: u64, at: u64) -> u64 {
+priv fn swift_length(data: [u8], back: u64, at: u64) -> u64 {
     let diff = std.bytes.load_u64_le(data, back + SWIFT_LEAST) ^ std.bytes.load_u64_le(data, at + SWIFT_LEAST)
     if diff != 0 { return SWIFT_LEAST + (diff.trailing_zeros() >> 3) }
     swift_longer(data, back, at)
@@ -18,19 +18,19 @@ fn swift_length(data: [u8], back: u64, at: u64) -> u64 {
 
 @inline(never)
 @overflow(wrap)
-fn swift_longer(data: [u8], back: u64, at: u64) -> u64 {
+priv fn swift_longer(data: [u8], back: u64, at: u64) -> u64 {
     SWIFT_LEAST + 8 + brotli_encode.matches.common_after(data, back + SWIFT_LEAST + 8, at + SWIFT_LEAST + 8)
 }
 
 /// Where the last position of these five bytes is in the slab.
 @inline(always)
 @overflow(wrap)
-fn swift_slot(word: u64, bits: u64) -> u64 { TABLE + (mixed(word, SWIFT_LEAST) >> (64 - bits)) }
+priv fn swift_slot(word: u64, bits: u64) -> u64 { TABLE + (mixed(word, SWIFT_LEAST) >> (64 - bits)) }
 
 /// As [[search_ops]].
 @inline(never)
 @overflow(wrap)
-fn swift_ops(data: [u8], reach: u64, bits: u64, mut slab: [u32], mut room: [u8], mut run: Run) {
+priv fn swift_ops(data: [u8], reach: u64, bits: u64, mut slab: [u32], mut room: [u8], mut run: Run) {
     let size = data.len()
     if size < 4 * MARGIN || slab.len() < TABLE + (1 << bits) { return }
     let end = size - MARGIN

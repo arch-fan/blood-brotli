@@ -16,14 +16,14 @@ struct Shelf {
     next: u64
 }
 
-const SHELF_BITS: u64 = 14
-const SHELF_WIDTH: u64 = 5
-const SHELF_WAYS: u64 = 64
-const FAR_BITS: u64 = 16
+priv const SHELF_BITS: u64 = 14
+priv const SHELF_WIDTH: u64 = 5
+priv const SHELF_WAYS: u64 = 64
+priv const FAR_BITS: u64 = 16
 
 @inline(always)
 @overflow(wrap)
-fn far_slot(word: u64, next: u64, bits: u64) -> u64 { ((word * 0x9e37_79b9_7f4a_7c15 ^ next) * 0xd6e8_feb8_6659_fd93) >> (64 - bits) }
+priv fn far_slot(word: u64, next: u64, bits: u64) -> u64 { ((word * 0x9e37_79b9_7f4a_7c15 ^ next) * 0xd6e8_feb8_6659_fd93) >> (64 - bits) }
 
 /// For `size` bytes of data. None for no bytes.
 fn Shelf.new(size: u64) -> Shelf {
@@ -52,7 +52,7 @@ fn Shelf.shift(mut s: Shelf, by: u64) {
 
 @inline(always)
 @overflow(wrap)
-fn near_slot(word: u64, bytes: u64) -> u64 { ((bytes - 2) << SHELF_BITS) + (((word << (64 - 8 * bytes)) * 0x9e37_79b1_85eb_ca87) >> (64 - SHELF_BITS)) }
+priv fn near_slot(word: u64, bytes: u64) -> u64 { ((bytes - 2) << SHELF_BITS) + (((word << (64 - 8 * bytes)) * 0x9e37_79b1_85eb_ca87) >> (64 - SHELF_BITS)) }
 
 /// Appends the copies for the bytes at `at` that don't go past `end`, as length << 32 |
 /// distance: each one is longer and farther than the one before. Then `at` can be found too.
@@ -167,7 +167,7 @@ fn Shelf.catch_up(mut s: Shelf, data: [u8], at: u64) {
 /// As [[Shelf.find]], with fewer than 16 bytes after `at`. The last ones are left for [[Shelf.catch_up]].
 @inline(never)
 @overflow(wrap)
-fn Shelf.find_last(mut s: Shelf, data: [u8], at: u64, end: u64, reach: u64, mut out: Vec<u64>) {
+priv fn Shelf.find_last(mut s: Shelf, data: [u8], at: u64, end: u64, reach: u64, mut out: Vec<u64>) {
     let limit = end - at
     let whole = at + 8 <= data.len()
     let best: u64 = 1
@@ -205,4 +205,4 @@ fn Shelf.find_last(mut s: Shelf, data: [u8], at: u64, end: u64, reach: u64, mut 
     if whole { s.skip(data, at) }
 }
 
-fn shelf_bits(size: u64) -> u64 { std.num.clamp(64 - (size / SHELF_WAYS).leading_zeros(), 4, SHELF_BITS) }
+priv fn shelf_bits(size: u64) -> u64 { std.num.clamp(64 - (size / SHELF_WAYS).leading_zeros(), 4, SHELF_BITS) }

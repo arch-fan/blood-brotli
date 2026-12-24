@@ -4,11 +4,11 @@
 namespace brotli_encode.core
 
 /// Costs are in 1/256 of a bit.
-const BIT: u32 = 256
-const NEVER: u32 = 0xffff_ffff
+priv const BIT: u32 = 256
+priv const NEVER: u32 = 0xffff_ffff
 
 /// How many positions a path goes through at once: what it takes to remember them fits in the cache.
-const CHUNK: u64 = 1 << 15
+priv const CHUNK: u64 = 1 << 15
 
 /// The copies possible at each position from `from` on.
 struct Copies {
@@ -25,9 +25,9 @@ struct Copies {
     bytes: [u8; 1024]
 }
 
-const COPY_BYTES: u64 = 6
+priv const COPY_BYTES: u64 = 6
 /// Longer copies count as this long, which is more than a path goes through at once.
-const COPY_MOST: u64 = (1 << 17) - 1
+priv const COPY_MOST: u64 = (1 << 17) - 1
 
 /// Room for the copies of `n` positions.
 fn Copies.new(n: u64) -> Copies {
@@ -37,14 +37,14 @@ fn Copies.new(n: u64) -> Copies {
 /// The length of copy `k`, its distance, and the length of its word.
 @inline(always)
 @overflow(wrap)
-fn copy_in(list: [u8], k: u64) -> (u64, u64, u64) {
+priv fn copy_in(list: [u8], k: u64) -> (u64, u64, u64) {
     let packed = std.bytes.load_u64_le(list, k * COPY_BYTES)
     ((packed >> 26) & COPY_MOST, packed & 0x3ff_ffff, (packed >> 43) & 31)
 }
 
 /// Adds the copies of a position, each one as word length << 58 | length << 32 | distance.
 @overflow(wrap)
-fn Copies.add(mut c: Copies, some: Vec<u64>) {
+priv fn Copies.add(mut c: Copies, some: Vec<u64>) {
     let n: u64 = 0
     for found in some {
         let len = std.num.min((found >> 32) & 0x3ff_ffff, COPY_MOST)
@@ -57,7 +57,7 @@ fn Copies.add(mut c: Copies, some: Vec<u64>) {
 
 /// How many copies there are at the `n` positions from the `i`th on.
 @overflow(wrap)
-fn Copies.count(c: Copies, i: u64, n: u64) -> u64 {
+priv fn Copies.count(c: Copies, i: u64, n: u64) -> u64 {
     let sum: u64 = 0
     for k in c.counts.view_of()[i..i + n] { sum += k.to_u64() }
     sum
@@ -129,7 +129,7 @@ fn Copies.collect(
 /// none that is worth it. `first` is how many copies there are before that position.
 @inline(always)
 @overflow(wrap)
-fn Copies.best_at(c: Copies, i: u64, first: u64, data: [u8], to: u64, reach: u64, recent: [u32; 4]) -> (u64, u64, u64, u64) {
+priv fn Copies.best_at(c: Copies, i: u64, first: u64, data: [u8], to: u64, reach: u64, recent: [u32; 4]) -> (u64, u64, u64, u64) {
     let at = c.from + i
     let (points, len, distance, spelled) = (LEAST_WORTH, 0u64, 0u64, 0u64)
     for k in first..first + c.counts[i].to_u64() {
@@ -201,7 +201,7 @@ fn Copies.guess(c: Copies, data: [u8], from: u64, to: u64, reach: u64, before: [
 
 /// What the symbols cost. Commands and distances have a row of costs per block type, and
 /// distances one per context as well.
-struct Costs {
+priv struct Costs {
     /// The position that they start from.
     from: u64
     /// What the literals before each position cost, all together.
@@ -216,7 +216,7 @@ struct Costs {
 
 /// The command that ends at a position in the cheapest known path to it.
 @derive(Copy)
-struct Node {
+priv struct Node {
     /// Literals, and << 26 the length of the dictionary's word or 0.
     insert: u32
     copy: u32
@@ -228,11 +228,11 @@ struct Node {
 /// How many bytes the command stands for.
 @inline
 @overflow(wrap)
-fn Node.length(n: Node) -> u64 { ((n.insert & 0x3ff_ffff) + n.copy).to_u64() }
+priv fn Node.length(n: Node) -> u64 { ((n.insert & 0x3ff_ffff) + n.copy).to_u64() }
 
 /// A position where a command may start.
 @derive(Copy)
-struct Start {
+priv struct Start {
     at: u32
     /// What getting there costs, less what literals up to there would.
     cost: i64
@@ -242,14 +242,14 @@ struct Start {
 /// The cost at position `i`, with the extra bits that say how many literals there are since.
 @inline
 @overflow(wrap)
-fn Start.from_now(s: Start, i: u64) -> i64 {
+priv fn Start.from_now(s: Start, i: u64) -> i64 {
     s.cost + INSERT_EXTRA[insert_code(i - s.at.to_u64())].to_i64() * BIT.to_i64()
 }
 
-const STARTS: u64 = 5
+priv const STARTS: u64 = 5
 /// How much more than literals a path may cost and still go on: a distance that is worth it later
 /// may take this many bits to write for the first time.
-const SLACK: u32 = 20 * BIT
+priv const SLACK: u32 = 20 * BIT
 
 struct Path {
     /// What the cheapest known path to each position costs.
@@ -268,7 +268,7 @@ struct Path {
 
 /// Reaches position `i`, which takes no more changes.
 @overflow(wrap)
-fn Path.reach(mut p: Path, i: u64, literals: u32, recent: [u32; 4]) {
+priv fn Path.reach(mut p: Path, i: u64, literals: u32, recent: [u32; 4]) {
     let price = p.costs[i]
     if price > literals + SLACK { return }
     let node = p.nodes[i]
@@ -320,13 +320,13 @@ fn Path.new(n: u64) -> Path {
 
 @inline
 @overflow(wrap)
-fn row_at(rows: Vec<(u32, u32)>, mut cursor: u64, i: u64) -> u64 {
+priv fn row_at(rows: Vec<(u32, u32)>, mut cursor: u64, i: u64) -> u64 {
     while cursor + 1 < rows.len() && rows[cursor + 1].0 <= i { cursor += 1 }
     rows[cursor].1.to_u64()
 }
 
 /// Where the chunk that starts at `from` ends.
-fn chunk_end(from: u64, to: u64) -> u64 { if to - from <= CHUNK + CHUNK / 4 { to } else { from + CHUNK } }
+priv fn chunk_end(from: u64, to: u64) -> u64 { if to - from <= CHUNK + CHUNK / 4 { to } else { from + CHUNK } }
 
 /// Appends the cheapest commands for `data[from..to]`. `recent` holds the last distances before it,
 /// and is updated.
@@ -348,7 +348,7 @@ fn Path.parse(
 /// the last distance is one with it: not with the caller's dictionary, where the same distance is
 /// another place after the first copy.
 @overflow(wrap)
-fn append_commands(mut out: Vec<Command>, more: Vec<Command>, joins: bool) {
+priv fn append_commands(mut out: Vec<Command>, more: Vec<Command>, joins: bool) {
     let from: u64 = 0
     if !out.is_empty() && !more.is_empty() {
         let last = out[out.len() - 1]
@@ -366,7 +366,7 @@ fn append_commands(mut out: Vec<Command>, more: Vec<Command>, joins: bool) {
 
 /// The cheapest commands for `data[from..to]`. `recent` holds the last distances before it.
 @overflow(wrap)
-fn Path.parse_chunk(
+priv fn Path.parse_chunk(
     mut p: Path, data: [u8], shared: Shared, from: u64, to: u64, reach: u64, how: Settings, starts: u64, copies: Copies, costs: Costs, recent: [u32; 4],
 ) -> Vec<Command> {
     let n = to - from
@@ -431,7 +431,7 @@ fn Path.parse_chunk(
 /// gets there, at one cost for all of them.
 @inline
 @overflow(wrap)
-fn Path.offer(mut p: Path, i: u64, first: u64, last: u64, cost: u32, node: Node) {
+priv fn Path.offer(mut p: Path, i: u64, first: u64, last: u64, cost: u32, node: Node) {
     let at = i + first
     let end = i + last + 1
     while at + 8 <= end {
@@ -459,13 +459,13 @@ fn Path.offer(mut p: Path, i: u64, first: u64, last: u64, cost: u32, node: Node)
 
 @inline
 @overflow(wrap)
-fn same_distances(a: [u32; 4], b: [u32; 4]) -> bool { (a[0] ^ b[0]) | (a[1] ^ b[1]) | (a[2] ^ b[2]) | (a[3] ^ b[3]) == 0 }
+priv fn same_distances(a: [u32; 4], b: [u32; 4]) -> bool { (a[0] ^ b[0]) | (a[1] ^ b[1]) | (a[2] ^ b[2]) | (a[3] ^ b[3]) == 0 }
 
 /// The codes 0 to 15, a bit for each one, whose distances have the same byte at `at` and `skip`
 /// bytes after it. All of the distances are in the data, and 8 bytes from the later byte on too.
 @inline(always)
 @overflow(wrap)
-fn near_codes(data: [u8], at: u64, skip: u64, recent: [u32; 4]) -> u64 {
+priv fn near_codes(data: [u8], at: u64, skip: u64, recent: [u32; 4]) -> u64 {
     let first = data[at].to_u64()
     let later = data[at + skip].to_u64()
     let codes: u64 = 0
@@ -488,9 +488,9 @@ fn near_codes(data: [u8], at: u64, skip: u64, recent: [u32; 4]) -> u64 {
 
 /// For each of the last two distances, the codes for the bytes that are equal: those of the
 /// distances from 3 more to 3 less.
-const NEAR_CODES: [u16; 256] = near_code_bits()
+priv const NEAR_CODES: [u16; 256] = near_code_bits()
 
-fn near_code_bits() -> [u16; 256] {
+priv fn near_code_bits() -> [u16; 256] {
     let out = [0u16; 256]
     for mask in 0..128u64 {
         for code in 0..16u64 {
@@ -504,7 +504,7 @@ fn near_code_bits() -> [u16; 256] {
 
 /// Tries every copy at position `i`, those from `first` to `last` in the list, after the literals from each of the best starts.
 @overflow(wrap)
-fn step(
+priv fn step(
     data: [u8], shared: Shared, from: u64, i: u64, n: u64, reach: u64, how: Settings, starts: u64, list: [u8], first: u64, last: u64, costs: Costs, literals: u32, pairs: [u32], far_row: u64,
     cheapest: u32, mut p: Path,
 ) {

@@ -14,19 +14,19 @@ struct Op {
 }
 
 /// The distance symbol of commands without one. No distance up to 4 MB takes it, and its word is 0.
-const NO_FAR: u64 = 63
+priv const NO_FAR: u64 = 63
 
 /// Everything that writing looks up is in one block of memory, to have one address in a register
 /// and no checks. It starts with how often each command came,
-const OPS_SEEN: u64 = 0
+priv const OPS_SEEN: u64 = 0
 /// and then come their words,
-const OPS_WORDS: u64 = OPS_SEEN + (1 << 11)
+priv const OPS_WORDS: u64 = OPS_SEEN + (1 << 11)
 /// how often each distance symbol came, and their words,
-const OPS_FAR_SEEN: u64 = OPS_WORDS + (1 << 11)
-const OPS_FAR_WORDS: u64 = OPS_FAR_SEEN + 64
+priv const OPS_FAR_SEEN: u64 = OPS_WORDS + (1 << 11)
+priv const OPS_FAR_WORDS: u64 = OPS_FAR_SEEN + 64
 /// and the words of the literals.
-const OPS_LITERALS: u64 = OPS_FAR_WORDS + 64
-const OPS_SIZE: u64 = OPS_LITERALS + 256
+priv const OPS_LITERALS: u64 = OPS_FAR_WORDS + 64
+priv const OPS_SIZE: u64 = OPS_LITERALS + 256
 
 /// The op for lengths under 2^20, with the distance `far` as [[distance_symbol]] says. `same` is
 /// whether that is the last distance.
@@ -62,7 +62,7 @@ fn Op.rest(insert: u64) -> Op {
 }
 
 /// How many bytes an op takes among others.
-const OP_BYTES: u64 = 16
+priv const OP_BYTES: u64 = 16
 
 /// Puts it as the `n`th one.
 @inline(always)
@@ -85,9 +85,9 @@ fn Op.command(o: Op) -> u64 { (o.first >> 44) & 0x7ff }
 fn Op.far(o: Op) -> u64 { o.first >> 55 }
 
 /// For each symbol of a command, insert code << 5 | copy code, plus [[IMPLIED]].
-const SYMBOL_PLACES: [u16; 704] = symbol_places()
+priv const SYMBOL_PLACES: [u16; 704] = symbol_places()
 
-fn symbol_places() -> [u16; 704] {
+priv fn symbol_places() -> [u16; 704] {
     let out = [0u16; 704]
     for i in 0..24u64 {
         for c in 0..24u64 {
@@ -101,7 +101,7 @@ fn symbol_places() -> [u16; 704] {
 /// Writes codes for the commands and distances that `slab` has counted, and sets their words.
 /// The counts go back to 0.
 @overflow(wrap)
-fn put_ops_codes(mut slab: [u32], mut w: brotli_encode.bits.Writer) {
+priv fn put_ops_codes(mut slab: [u32], mut w: brotli_encode.bits.Writer) {
     if slab.len() < OPS_SIZE { return }
     // Eight symbols with the same insert are together in both.
     let zeros = std.simd.u32x8.splat(0)
@@ -128,7 +128,7 @@ fn put_ops_codes(mut slab: [u32], mut w: brotli_encode.bits.Writer) {
 }
 
 /// Sets the counts back to 0.
-fn forget_ops(mut slab: [u32]) {
+priv fn forget_ops(mut slab: [u32]) {
     for i in OPS_SEEN..OPS_WORDS { slab[i] = 0 }
     for i in OPS_FAR_SEEN..OPS_FAR_WORDS { slab[i] = 0 }
 }
@@ -136,7 +136,7 @@ fn forget_ops(mut slab: [u32]) {
 /// Writes a meta-block for `len` bytes, with one code for all the literals, one for the commands
 /// and one for the distances. `literals` has at least 8 bytes more than the `taken` there are.
 @overflow(wrap)
-fn put_ops(len: u64, last: bool, ops: [u8], literals: [u8], taken: u64, mut slab: [u32], mut w: brotli_encode.bits.Writer) {
+priv fn put_ops(len: u64, last: bool, ops: [u8], literals: [u8], taken: u64, mut slab: [u32], mut w: brotli_encode.bits.Writer) {
     put_header(len, last, mut w)
     // No blocks, no contexts, and plain distances.
     w.put(0, 13)
@@ -154,7 +154,7 @@ fn put_ops(len: u64, last: bool, ops: [u8], literals: [u8], taken: u64, mut slab
 /// Writes a meta-block for `data[from..to]` as [[Quick.put]] does, given its commands and their literals, with 8 bytes more.
 /// Distances have to be under 2^25.
 @overflow(wrap)
-fn put_commands(
+priv fn put_commands(
     data: [u8], from: u64, to: u64, last: bool, commands: Vec<Command>, literals: Vec<u8>, how: Search, mut w: brotli_encode.bits.Writer,
 ) {
     let slab: Vec<u32> = Vec.filled(OPS_SIZE, 0u32)
@@ -183,7 +183,7 @@ fn put_commands(
 
 @inline(never)
 @overflow(wrap)
-fn put_each_op(ops: [u8], literals: [u8], slab: [u32], mut place: brotli_encode.bits.Place, mut buf: [u8], mut out: Vec<u8>) {
+priv fn put_each_op(ops: [u8], literals: [u8], slab: [u32], mut place: brotli_encode.bits.Place, mut buf: [u8], mut out: Vec<u8>) {
     if slab.len() < OPS_SIZE || buf.len() < brotli_encode.bits.LEAST { return }
     let p = place
     let at: u64 = 0
@@ -225,7 +225,7 @@ fn put_each_op(ops: [u8], literals: [u8], slab: [u32], mut place: brotli_encode.
 /// Writes the command of `o` and the extra bits of its lengths, after the `count` bits of `kept`.
 @inline(always)
 @overflow(wrap)
-fn put_op(o: Op, slab: [u32], kept: u64, count: u64, mut p: brotli_encode.bits.Place, mut buf: [u8]) {
+priv fn put_op(o: Op, slab: [u32], kept: u64, count: u64, mut p: brotli_encode.bits.Place, mut buf: [u8]) {
     let word = slab[OPS_WORDS + o.command()].to_u64()
     let bits = (word & 0xffff) | ((o.first & 0xfff_ffff_ffff) << (word >> 16))
     let more = (word >> 16) + ((o.second >> 24) & 63)
@@ -246,7 +246,7 @@ fn put_op(o: Op, slab: [u32], kept: u64, count: u64, mut p: brotli_encode.bits.P
 /// The words of the first `left` of four literals together, and how many bits they have.
 @inline(always)
 @overflow(wrap)
-fn four_words(slab: [u32], four: u64, left: u64) -> (u64, u64) {
+priv fn four_words(slab: [u32], four: u64, left: u64) -> (u64, u64) {
     let a = slab[OPS_LITERALS + (four & 255)].to_u64()
     let b = slab[OPS_LITERALS + ((four >> 8) & 255)].to_u64()
     let c = slab[OPS_LITERALS + ((four >> 16) & 255)].to_u64()
@@ -260,7 +260,7 @@ fn four_words(slab: [u32], four: u64, left: u64) -> (u64, u64) {
 /// Four words of up to 14 bits together, and how many bits they have.
 @inline(always)
 @overflow(wrap)
-fn join_words(a: u64, b: u64, c: u64, d: u64) -> (u64, u64) {
+priv fn join_words(a: u64, b: u64, c: u64, d: u64) -> (u64, u64) {
     // Two pairs, to wait less for the shifts.
     let ab = (a & 0xffff) | ((b & 0xffff) << (a >> 16))
     let cd = (c & 0xffff) | ((d & 0xffff) << (c >> 16))
@@ -271,7 +271,7 @@ fn join_words(a: u64, b: u64, c: u64, d: u64) -> (u64, u64) {
 /// How often each byte comes.
 @inline(never)
 @overflow(wrap)
-fn count_bytes(bytes: [u8], mut counts: [u32]) {
+priv fn count_bytes(bytes: [u8], mut counts: [u32]) {
     if bytes.len() < 256 {
         for b in bytes { counts[b.to_u64()] += 1 }
         return
@@ -301,14 +301,14 @@ fn count_bytes(bytes: [u8], mut counts: [u32]) {
 /// Copies `len` literals to `out`, and maybe some bytes more. `data` goes on for 16 bytes.
 @inline(always)
 @overflow(wrap)
-fn take_literals(data: [u8], from: u64, len: u64, mut out: [u8], at: u64) {
+priv fn take_literals(data: [u8], from: u64, len: u64, mut out: [u8], at: u64) {
     std.simd.u8x16.store(std.simd.u8x16.load(data, from), mut out, at)
     if len > 16 { take_many(data, from + 16, len - 16, mut out, at + 16) }
 }
 
 @inline(never)
 @overflow(wrap)
-fn take_many(data: [u8], from: u64, len: u64, mut out: [u8], at: u64) {
+priv fn take_many(data: [u8], from: u64, len: u64, mut out: [u8], at: u64) {
     let i: u64 = 0
     while i + 16 <= len {
         std.simd.u8x16.store(std.simd.u8x16.load(data, from + i), mut out, at + i)

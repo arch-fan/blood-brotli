@@ -3,12 +3,12 @@ namespace brotli_encode.core
 
 /// The context of a literal is `first[the byte before] | second[the one before that]`
 /// (RFC 7932, section 7.1).
-struct ContextMode {
+priv struct ContextMode {
     first: [u8; 256]
     second: [u8; 256]
 }
 
-const MODES: [ContextMode; 4] = [
+priv const MODES: [ContextMode; 4] = [
     ContextMode { first: bytes_map(0), second: [0u8; 256] }
     ContextMode { first: bytes_map(1), second: [0u8; 256] }
     ContextMode { first: UTF8_FIRST, second: UTF8_SECOND }
@@ -16,7 +16,7 @@ const MODES: [ContextMode; 4] = [
 ]
 
 /// 0: the low six bits; 1: the high six; 2: the signed classes, moved up.
-fn bytes_map(kind: u8) -> [u8; 256] {
+priv fn bytes_map(kind: u8) -> [u8; 256] {
     let out = [0u8; 256]
     for i in 0..256u64 {
         out[i] = match kind {
@@ -45,17 +45,17 @@ struct MetaBlock {
 
 /// Which block each symbol of one kind is in.
 @derive(Copy)
-struct Cursor {
+priv struct Cursor {
     block: u64
     left: u32
 }
 
-fn Cursor.new(b: Blocks) -> Cursor { Cursor { block: 0, left: b.lengths[0] } }
+priv fn Cursor.new(b: Blocks) -> Cursor { Cursor { block: 0, left: b.lengths[0] } }
 
 /// Moves on by a symbol. Returns whether a new block starts with it.
 @inline
 @overflow(wrap)
-fn Cursor.next(mut c: Cursor, b: Blocks) -> bool {
+priv fn Cursor.next(mut c: Cursor, b: Blocks) -> bool {
     let switch = c.left == 0
     if switch {
         c.block += 1
@@ -67,7 +67,7 @@ fn Cursor.next(mut c: Cursor, b: Blocks) -> bool {
 
 /// The byte `back` places before `at`, or 0 before the start.
 @inline
-fn before(data: [u8], at: u64, back: u64) -> u8 { if at >= back { data[at - back] } else { 0 } }
+priv fn before(data: [u8], at: u64, back: u64) -> u8 { if at >= back { data[at - back] } else { 0 } }
 
 /// Chooses block types, contexts and codes for `commands`, which start at `from`.
 fn MetaBlock.build(data: [u8], from: u64, move commands: Vec<Command>, mode: u64, division: Division) -> MetaBlock {
@@ -81,7 +81,7 @@ fn MetaBlock.build(data: [u8], from: u64, move commands: Vec<Command>, mode: u64
 /// Blocks found in one pass. All the block types join the contexts of the literals in the same
 /// way, and distances have none.
 @overflow(wrap)
-fn MetaBlock.quick(data: [u8], from: u64, move commands: Vec<Command>, mode: u64) -> MetaBlock {
+priv fn MetaBlock.quick(data: [u8], from: u64, move commands: Vec<Command>, mode: u64) -> MetaBlock {
     let symbols: Vec<u16> = Vec.with_capacity(commands.len())
     for c in commands { symbols.push(c.symbol) }
     let coding = best_coding(commands)
@@ -113,7 +113,7 @@ fn MetaBlock.quick(data: [u8], from: u64, move commands: Vec<Command>, mode: u64
 }
 
 /// Blocks and contexts that take the fewest bits, among many tried.
-fn MetaBlock.best(data: [u8], from: u64, move commands: Vec<Command>, mode: u64, tries: u64) -> MetaBlock {
+priv fn MetaBlock.best(data: [u8], from: u64, move commands: Vec<Command>, mode: u64, tries: u64) -> MetaBlock {
     let out = MetaBlock.without_literals(move commands, tries)
     let quick = split_bytes(literals_of(data, from, out.commands), BEST_WORTH)
     out.divide_literals(data, from, mode, quick, tries)
@@ -189,13 +189,13 @@ fn MetaBlock.divide_literals(mut m: MetaBlock, data: [u8], from: u64, mode: u64,
 }
 
 @inline
-fn copy_context(c: Command) -> u64 { std.num.min(c.length().to_u64(), 5) - 2 }
+priv fn copy_context(c: Command) -> u64 { std.num.min(c.length().to_u64(), 5) - 2 }
 
 /// Bits that a new code for bytes has to save, one after another.
-const BEST_WORTH: u64 = 350
+priv const BEST_WORTH: u64 = 350
 
 /// All the literals of `commands`, one after another. There is room for a few bytes more.
-fn literals_of(data: [u8], from: u64, commands: Vec<Command>) -> Vec<u8> {
+priv fn literals_of(data: [u8], from: u64, commands: Vec<Command>) -> Vec<u8> {
     let out: Vec<u8> = Vec.with_capacity(literals_in(commands) + 8)
     let at = from
     for c in commands {
@@ -206,18 +206,18 @@ fn literals_of(data: [u8], from: u64, commands: Vec<Command>) -> Vec<u8> {
 }
 
 /// About how many bits literals take with these blocks and codes, times 2^16.
-fn literals_size(blocks: Blocks, codes: Groups) -> u64 {
+priv fn literals_size(blocks: Blocks, codes: Groups) -> u64 {
     rows_size(codes.counts) + ((LITERALS.switch_cost / 256 * blocks.lengths.len() + TYPE_BITS * blocks.count) << 16)
 }
 
 /// Finds blocks of literals, with contexts that are `alike` as one.
-fn split_literals(data: [u8], from: u64, commands: Vec<Command>, mode: u64, alike: Groups, tries: u64) -> Blocks {
+priv fn split_literals(data: [u8], from: u64, commands: Vec<Command>, mode: u64, alike: Groups, tries: u64) -> Blocks {
     split(literal_symbols(data, from, commands, mode, alike), Splitting { contexts: alike.count, ..LITERALS }, tries)
 }
 
 /// The literals of `commands`, with the group of each one's context: group * 256 + literal.
 @overflow(wrap)
-fn literal_symbols(data: [u8], from: u64, commands: Vec<Command>, mode: u64, alike: Groups) -> Vec<u16> {
+priv fn literal_symbols(data: [u8], from: u64, commands: Vec<Command>, mode: u64, alike: Groups) -> Vec<u16> {
     let out: Vec<u16> = []
     let at = from
     for c in commands {
@@ -235,17 +235,17 @@ fn literal_symbols(data: [u8], from: u64, commands: Vec<Command>, mode: u64, ali
 }
 
 /// All the literals of `commands` as one block.
-fn one_block(commands: Vec<Command>) -> Blocks {
+priv fn one_block(commands: Vec<Command>) -> Blocks {
     let whole: u32 = 0
     for c in commands { whole += c.insert }
     Blocks { types: [0], lengths: [whole], count: 1 }
 }
 
 /// Literals that are enough to compare the context modes.
-const SAMPLE: u64 = 1 << 15
+priv const SAMPLE: u64 = 1 << 15
 
 /// The context mode that tells the most about the literals.
-fn best_mode(data: [u8], from: u64, commands: Vec<Command>) -> u64 {
+priv fn best_mode(data: [u8], from: u64, commands: Vec<Command>) -> u64 {
     let best: u64 = 0
     let least = std.u64.MAX
     for mode in 0..4u64 {
@@ -264,7 +264,7 @@ fn best_mode(data: [u8], from: u64, commands: Vec<Command>) -> u64 {
 /// How often each literal comes in each context, in stretches of up to 256 spread all over that
 /// have [[SAMPLE]] literals or a few more.
 @overflow(wrap)
-fn sampled_counts(data: [u8], from: u64, commands: Vec<Command>, mode: u64) -> Vec<u32> {
+priv fn sampled_counts(data: [u8], from: u64, commands: Vec<Command>, mode: u64) -> Vec<u32> {
     let counts: Vec<u32> = Vec.filled(64 * 256, 0u32)
     let whole = one_block(commands).lengths[0].to_u64()
     // Out of this many literals, 256 count.
@@ -295,7 +295,7 @@ fn sampled_counts(data: [u8], from: u64, commands: Vec<Command>, mode: u64) -> V
 /// Counts the `len` literals at `at` in the 64 rows of `counts` from `row` on, one per context.
 @inline
 @overflow(wrap)
-fn count_literals(data: [u8], at: u64, len: u64, mode: u64, mut counts: Vec<u32>, row: u64) {
+priv fn count_literals(data: [u8], at: u64, len: u64, mode: u64, mut counts: Vec<u32>, row: u64) {
     let one = before(data, at, 1)
     let two = before(data, at, 2)
     let first: [u8] = MODES[mode].first
@@ -310,7 +310,7 @@ fn count_literals(data: [u8], at: u64, len: u64, mode: u64, mut counts: Vec<u32>
 
 /// How often each literal comes in each block type and context.
 @overflow(wrap)
-fn literal_counts(data: [u8], from: u64, commands: Vec<Command>, blocks: Blocks, mode: u64) -> Vec<u32> {
+priv fn literal_counts(data: [u8], from: u64, commands: Vec<Command>, blocks: Blocks, mode: u64) -> Vec<u32> {
     let counts: Vec<u32> = Vec.filled(blocks.count * 64 * 256, 0u32)
     let block: u64 = 0
     let left = blocks.lengths[0].to_u64()
@@ -333,7 +333,7 @@ fn literal_counts(data: [u8], from: u64, commands: Vec<Command>, blocks: Blocks,
 }
 
 /// The way to write distances that takes the fewest bits, blocks and contexts aside.
-fn best_coding(commands: Vec<Command>) -> Distances {
+priv fn best_coding(commands: Vec<Command>) -> Distances {
     let best = Distances { postfix: 0, direct: 0 }
     let least = std.u64.MAX
     let counts: Vec<u32> = Vec.filled(544, 0u32)
@@ -421,7 +421,7 @@ fn MetaBlock.costs(m: MetaBlock, data: [u8], from: u64, to: u64, guessed: bool) 
     out
 }
 
-const UTF8_FIRST: [u8; 256] = [
+priv const UTF8_FIRST: [u8; 256] = [
     0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 4, 0, 0, 4, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     8, 12, 16, 12, 12, 20, 12, 16, 24, 28, 12, 12, 32, 12, 36, 12,
@@ -440,7 +440,7 @@ const UTF8_FIRST: [u8; 256] = [
     2, 3, 2, 3, 2, 3, 2, 3, 2, 3, 2, 3, 2, 3, 2, 3,
 ]
 
-const UTF8_SECOND: [u8; 256] = [
+priv const UTF8_SECOND: [u8; 256] = [
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
@@ -459,7 +459,7 @@ const UTF8_SECOND: [u8; 256] = [
     2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
 ]
 
-const SIGNED: [u8; 256] = [
+priv const SIGNED: [u8; 256] = [
     0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
     2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
     2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,

@@ -43,23 +43,23 @@ fn Command.has_distance(c: Command) -> bool { c.copy > 0 && c.symbol >= 128 }
 @overflow(wrap)
 fn Command.size(c: Command) -> u64 { c.insert.to_u64() + c.copy.to_u64() }
 
-const INSERT_BASE: [u32; 25] = [0, 1, 2, 3, 4, 5, 6, 8, 10, 14, 18, 26, 34, 50, 66, 98, 130, 194, 322, 578, 1090, 2114, 6210, 22594, 16799810]
-const INSERT_EXTRA: [u8; 24] = [0, 0, 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 7, 8, 9, 10, 12, 14, 24]
-const COPY_BASE: [u32; 25] = [2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 18, 22, 30, 38, 54, 70, 102, 134, 198, 326, 582, 1094, 2118, 16779334]
-const COPY_EXTRA: [u8; 24] = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 7, 8, 9, 10, 24]
-const COMMANDS: u64 = 704
+priv const INSERT_BASE: [u32; 25] = [0, 1, 2, 3, 4, 5, 6, 8, 10, 14, 18, 26, 34, 50, 66, 98, 130, 194, 322, 578, 1090, 2114, 6210, 22594, 16799810]
+priv const INSERT_EXTRA: [u8; 24] = [0, 0, 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 7, 8, 9, 10, 12, 14, 24]
+priv const COPY_BASE: [u32; 25] = [2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 18, 22, 30, 38, 54, 70, 102, 134, 198, 326, 582, 1094, 2118, 16779334]
+priv const COPY_EXTRA: [u8; 24] = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 7, 8, 9, 10, 24]
+priv const COMMANDS: u64 = 704
 
 /// Which of the last four distances the codes 0 to 15 start from, and what they add to it.
-const RECENT: [u8; 16] = [0, 1, 2, 3, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1]
-const RECENT_ADDS: [i32; 16] = [0, 0, 0, 0, -1, 1, -2, 2, -3, 3, -1, 1, -2, 2, -3, 3]
+priv const RECENT: [u8; 16] = [0, 1, 2, 3, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1]
+priv const RECENT_ADDS: [i32; 16] = [0, 0, 0, 0, -1, 1, -2, 2, -3, 3, -1, 1, -2, 2, -3, 3]
 
 /// Lengths under this one have their parts in a table.
-const SHORT: u64 = 256
+priv const SHORT: u64 = 256
 /// The code of each short length, << 8 how many extra bits it has, and << 16 those bits.
-const INSERT_PARTS: [u32; 256] = short_parts(INSERT_BASE, INSERT_EXTRA)
-const COPY_PARTS: [u32; 256] = short_parts(COPY_BASE, COPY_EXTRA)
+priv const INSERT_PARTS: [u32; 256] = short_parts(INSERT_BASE, INSERT_EXTRA)
+priv const COPY_PARTS: [u32; 256] = short_parts(COPY_BASE, COPY_EXTRA)
 
-fn short_parts(base: [u32], extra: [u8]) -> [u32; 256] {
+priv fn short_parts(base: [u32], extra: [u8]) -> [u32; 256] {
     let out = [0u32; 256]
     let code: u64 = 0
     for len in base[0].to_u64()..256u64 {
@@ -71,33 +71,33 @@ fn short_parts(base: [u32], extra: [u8]) -> [u32; 256] {
 
 /// What [[INSERT_PARTS]] has, for any length.
 @inline(always)
-fn insert_parts(len: u64) -> u64 { if len < SHORT { INSERT_PARTS[len].to_u64() } else { long_parts(len, INSERT_BASE, INSERT_EXTRA) } }
+priv fn insert_parts(len: u64) -> u64 { if len < SHORT { INSERT_PARTS[len].to_u64() } else { long_parts(len, INSERT_BASE, INSERT_EXTRA) } }
 
 /// What [[COPY_PARTS]] has, for any length.
 @inline(always)
-fn copy_parts(len: u64) -> u64 { if len < SHORT { COPY_PARTS[len].to_u64() } else { long_parts(len, COPY_BASE, COPY_EXTRA) } }
+priv fn copy_parts(len: u64) -> u64 { if len < SHORT { COPY_PARTS[len].to_u64() } else { long_parts(len, COPY_BASE, COPY_EXTRA) } }
 
 @inline(never)
 @overflow(wrap)
-fn long_parts(len: u64, base: [u32], extra: [u8]) -> u64 {
+priv fn long_parts(len: u64, base: [u32], extra: [u8]) -> u64 {
     let code: u64 = 17
     while code < 23 && base[code + 1].to_u64() <= len { code += 1 }
     code | (extra[code].to_u64() << 8) | ((len - base[code].to_u64()) << 16)
 }
 
 @inline(always)
-fn insert_code(len: u64) -> u64 { insert_parts(len) & 255 }
+priv fn insert_code(len: u64) -> u64 { insert_parts(len) & 255 }
 
 @inline(always)
-fn copy_code(len: u64) -> u64 { copy_parts(len) & 255 }
+priv fn copy_code(len: u64) -> u64 { copy_parts(len) & 255 }
 
 /// The cells of the table in section 5, for codes of 0-7, 8-15 and 16-23: insert * 4 + copy.
-const CELLS: [u16; 12] = [2 << 6, 3 << 6, 6 << 6, 0, 4 << 6, 5 << 6, 8 << 6, 0, 7 << 6, 9 << 6, 10 << 6, 0]
+priv const CELLS: [u16; 12] = [2 << 6, 3 << 6, 6 << 6, 0, 4 << 6, 5 << 6, 8 << 6, 0, 7 << 6, 9 << 6, 10 << 6, 0]
 
 /// The symbol for both lengths. Those under 128 imply the last distance.
 @inline(always)
 @overflow(wrap)
-fn command_symbol(insert: u64, copy: u64, last: bool) -> u64 {
+priv fn command_symbol(insert: u64, copy: u64, last: bool) -> u64 {
     let low = ((insert & 7) << 3) | (copy & 7)
     if last && insert < 8 && copy < 16 { return ((copy >> 3) << 6) | low }
     CELLS[(insert >> 3) * 4 + (copy >> 3)].to_u64() | low
@@ -106,9 +106,9 @@ fn command_symbol(insert: u64, copy: u64, last: bool) -> u64 {
 /// Everything needed to write a command but its code, by symbol: << 21 how many extra bits the
 /// insert has, << 26 those of the copy, << 31 the base of the insert and << 46 that of the copy.
 /// The low bits are free for a word of [[brotli_encode.prefix.words]].
-const PARTS: [u64; 704] = symbol_parts()
+priv const PARTS: [u64; 704] = symbol_parts()
 
-fn symbol_parts() -> [u64; 704] {
+priv fn symbol_parts() -> [u64; 704] {
     let out = [0u64; 704]
     for insert in 0..24u64 {
         for copy in 0..24u64 {
@@ -122,9 +122,9 @@ fn symbol_parts() -> [u64; 704] {
 
 /// For each pair of an insert and a copy code, the command's symbol, and << 16 its extra bits: first with
 /// the distance written, then (576 later) with the last one implied.
-const PAIRS: [u32; 1152] = pairs()
+priv const PAIRS: [u32; 1152] = pairs()
 
-fn pairs() -> [u32; 1152] {
+priv fn pairs() -> [u32; 1152] {
     let out = [0u32; 1152]
     for pair in 0..1152u64 {
         let (insert, copy) = (pair % 576 / 24, pair % 24)
@@ -135,7 +135,7 @@ fn pairs() -> [u32; 1152] {
 
 /// What each of the [[PAIRS]] costs, extra bits included, given what each command costs.
 @overflow(wrap)
-fn pair_costs(commands: [u32], mut out: Vec<u32>) {
+priv fn pair_costs(commands: [u32], mut out: Vec<u32>) {
     for pair in PAIRS { out.push(commands[(pair & 0xffff).to_u64()] + (pair >> 16) * BIT) }
 }
 
@@ -168,7 +168,7 @@ fn Distances.symbol(d: Distances, code: u64) -> (u64, u64, u64) {
 /// those bits.
 @inline(always)
 @overflow(wrap)
-fn distance_symbol(distance: u64) -> (u64, u64, u64) {
+priv fn distance_symbol(distance: u64) -> (u64, u64, u64) {
     let rest = distance + 3
     let bits = 62 - rest.leading_zeros()
     (12 + 2 * bits + (rest >> bits), bits, rest & ((1 << bits) - 1))

@@ -2,24 +2,24 @@
 namespace brotli_encode.bits
 
 /// How many whole bytes wait in memory that stays in the cache before they go to the output.
-const ROOM: u64 = 1 << 14
+priv const ROOM: u64 = 1 << 14
 /// What the loops that check for room once for several symbols may write until the next check.
-pub const SLACK: u64 = 1 << 12
+priv const SLACK: u64 = 1 << 12
 
 /// Where the next bits go. Loops keep a copy of their own, which stays in registers.
 @derive(Copy)
-pub struct Place {
+struct Place {
     /// Whole bytes written.
-    pub at: u64 = 0
+    at: u64 = 0
     /// The bits of the next byte so far, and how many they are: under 8.
-    pub pending: u64 = 0
-    pub count: u64 = 0
+    pending: u64 = 0
+    count: u64 = 0
 }
 
 /// Appends the low `count` bits of `value`, at most 56; it has no others.
 @inline(always)
 @overflow(wrap)
-pub fn Place.put(mut p: Place, mut buf: [u8], value: u64, count: u64) {
+fn Place.put(mut p: Place, mut buf: [u8], value: u64, count: u64) {
     let bits = p.pending | (value << p.count)
     std.bytes.store_u64_le_slice(mut buf, p.at, bits)
     let all = p.count + count
@@ -30,56 +30,58 @@ pub fn Place.put(mut p: Place, mut buf: [u8], value: u64, count: u64) {
 
 /// Whether the bytes in `buf` have to go to the output before a loop goes on.
 @inline(always)
-pub fn Place.full(p: Place) -> bool { p.at >= ROOM }
+fn Place.full(p: Place) -> bool { p.at >= ROOM }
 
 /// Moves the first `n` bytes to `out`. The caller sets its place to 0: it stays in registers if
 /// nobody else has its address.
 @cold
-pub fn spill(buf: [u8], n: u64, mut out: Vec<u8>) { out.push_bytes(buf[0..n]) }
+fn spill(buf: [u8], n: u64, mut out: Vec<u8>) { out.push_bytes(buf[0..n]) }
 
 /// The length that a buffer has for sure.
-pub const LEAST: u64 = ROOM + SLACK
+const LEAST: u64 = ROOM + SLACK
 
-pub struct Writer {
-    pub out: Vec<u8>
+/// Packs bits. What it writes gets to `out` with a [[Writer.spill]], but for the bits of a byte that is not
+/// full, which stay in `place`.
+struct Writer {
+    out: Vec<u8>
     /// Bytes that aren't in `out` yet: up to `place`.
-    pub buf: Vec<u8>
-    pub place: Place
+    buf: Vec<u8>
+    place: Place
 }
 
-pub fn Writer.new() -> Writer { Writer.with_room(LEAST + 8) }
+fn Writer.new() -> Writer { Writer.with_room(LEAST + 8) }
 
 /// A writer for up to `room` bytes, less eight, when that is little.
-pub fn Writer.with_room(room: u64) -> Writer { Writer { out: [], buf: Vec.filled(room, 0u8), place: Place {} } }
+fn Writer.with_room(room: u64) -> Writer { Writer { out: [], buf: Vec.filled(room, 0u8), place: Place {} } }
 
 /// Appends the low `count` bits of `value`: at most 56, and `value` has no others.
 @inline
-pub fn Writer.put(mut w: Writer, value: u64, count: u64) {
+fn Writer.put(mut w: Writer, value: u64, count: u64) {
     if w.place.full() { w.spill() }
     w.place.put(mut w.buf.view_of_mut(), value, count)
 }
 
-/// Moves the whole bytes to `out`.
-pub fn Writer.spill(mut w: Writer) {
+/// Moves the whole bytes to `out`. Without this at the end, some are missing there.
+fn Writer.spill(mut w: Writer) {
     w.out.push_bytes(w.buf.view_of()[0..w.place.at])
     w.place.at = 0
 }
 
 /// Bits in `out` and after it.
 @overflow(wrap)
-pub fn Writer.len(w: Writer) -> u64 { (w.out.len() + w.place.at) * 8 + w.place.count }
+fn Writer.len(w: Writer) -> u64 { (w.out.len() + w.place.at) * 8 + w.place.count }
 
 /// Fills the last byte with zeros.
-pub fn Writer.align(mut w: Writer) { if w.place.count > 0 { w.put(0, 8 - w.place.count) } }
+fn Writer.align(mut w: Writer) { if w.place.count > 0 { w.put(0, 8 - w.place.count) } }
 
 /// Appends whole bytes. The last one so far has to be full.
-pub fn Writer.push_bytes(mut w: Writer, bytes: [u8]) {
+fn Writer.push_bytes(mut w: Writer, bytes: [u8]) {
     w.spill()
     w.out.push_bytes(bytes)
 }
 
 /// Goes back to when `out` had `len` bytes and the bits were `place`, right after a `spill`.
-pub fn Writer.back(mut w: Writer, len: u64, place: Place) {
+fn Writer.back(mut w: Writer, len: u64, place: Place) {
     w.out.truncate(len)
     w.place = place
 }

@@ -3,7 +3,7 @@
 namespace brotli_encode.core
 
 /// Consecutive symbols with one block type.
-struct Blocks {
+priv struct Blocks {
     types: Vec<u32>
     lengths: Vec<u32>
     /// How many types there are.
@@ -14,7 +14,7 @@ fn Blocks.none() -> Blocks { Blocks { types: [], lengths: [], count: 0 } }
 
 /// How to look for blocks.
 @derive(Copy)
-struct Splitting {
+priv struct Splitting {
     /// Symbols are context * alphabet + the symbol itself: each context may get another code.
     contexts: u64
     alphabet: u64
@@ -25,21 +25,21 @@ struct Splitting {
     switch_cost: u64
 }
 
-const LITERALS: Splitting = Splitting { contexts: 1, alphabet: 256, per_type: 544, most: 64, switch_cost: 20 * 256 }
-const INSERTS: Splitting = Splitting { contexts: 1, alphabet: COMMANDS, per_type: 530, most: 48, switch_cost: 14 * 256 }
-const COPIES: Splitting = Splitting { contexts: 4, alphabet: 544, per_type: 300, most: 48, switch_cost: 14 * 256 }
+priv const LITERALS: Splitting = Splitting { contexts: 1, alphabet: 256, per_type: 544, most: 64, switch_cost: 20 * 256 }
+priv const INSERTS: Splitting = Splitting { contexts: 1, alphabet: COMMANDS, per_type: 530, most: 48, switch_cost: 14 * 256 }
+priv const COPIES: Splitting = Splitting { contexts: 4, alphabet: 544, per_type: 300, most: 48, switch_cost: 14 * 256 }
 
 /// A type's own bits besides its codes, roughly: its context map and its use in the switches.
-const TYPE_BITS: u64 = 100
+priv const TYPE_BITS: u64 = 100
 /// How many symbols from anywhere each type's code is mixed with, so that it doesn't rule out
 /// those it hasn't seen yet.
-const MIXED: u64 = 20
+priv const MIXED: u64 = 20
 
 /// Finds blocks of `symbols` that are cheaper with codes of their own: starts with many types,
 /// and joins the most alike while it keeps the best division seen. `tries` is how many times it
 /// gives the symbols to the types there are, and makes their codes again.
 @overflow(wrap)
-fn split(symbols: [u16], how: Splitting, tries: u64) -> Blocks {
+priv fn split(symbols: [u16], how: Splitting, tries: u64) -> Blocks {
     let n = symbols.len()
     let types: Vec<u8> = Vec.filled(n, 0u8)
     if n < 128 { return blocks_of(types) }
@@ -97,7 +97,7 @@ fn split(symbols: [u16], how: Splitting, tries: u64) -> Blocks {
 }
 
 /// The runs of equal types, which are numbered again in order of appearance.
-fn blocks_of(types: Vec<u8>) -> Blocks {
+priv fn blocks_of(types: Vec<u8>) -> Blocks {
     let out = Blocks.none()
     let number: Vec<u32> = Vec.filled(256, NEVER)
     for i in 0..types.len() {
@@ -120,7 +120,7 @@ fn blocks_of(types: Vec<u8>) -> Blocks {
 /// symbols there are, `places` where each one of the data is in it, and `whole` how often each
 /// one comes.
 @overflow(wrap)
-fn assign(places: [u16], present: [u16], how: Splitting, whole: [u32], count: u64, counts: Vec<u32>, mut types: Vec<u8>) {
+priv fn assign(places: [u16], present: [u16], how: Splitting, whole: [u32], count: u64, counts: Vec<u32>, mut types: Vec<u8>) {
     let size = whole.len()
     let lanes = (count + 15) / 16 * 16
     // What each type adds to its counts, times 64: [[MIXED]] symbols like those of its context.
@@ -160,7 +160,7 @@ fn assign(places: [u16], present: [u16], how: Splitting, whole: [u32], count: u6
 /// Finds the cheapest type to be in at each symbol, and those that cost a whole switch more.
 @inline
 @overflow(wrap)
-fn walk(places: [u16], prices: [u16], lanes: u64, switch_cost: u64, mut types: Vec<u8>, mut switched: Vec<u64>) {
+priv fn walk(places: [u16], prices: [u16], lanes: u64, switch_cost: u64, mut types: Vec<u8>, mut switched: Vec<u64>) {
     // What the best way to end with each type costs more than the best of all.
     let over = [0u16; 64]
     for i in 0..places.len() {
@@ -199,7 +199,7 @@ fn walk(places: [u16], prices: [u16], lanes: u64, switch_cost: u64, mut types: V
 
 /// How to look for blocks in one pass.
 @derive(Copy)
-struct QuickSplitting {
+priv struct QuickSplitting {
     contexts: u64
     alphabet: u64
     /// The shortest block.
@@ -209,13 +209,13 @@ struct QuickSplitting {
 }
 
 /// Most contexts that literals are told apart by.
-const QUICK_CONTEXTS: u64 = 8
-const QUICK_LITERALS: QuickSplitting = QuickSplitting { contexts: 1, alphabet: 256, least: 512, worth: 400 }
-const QUICK_INSERTS: QuickSplitting = QuickSplitting { contexts: 1, alphabet: COMMANDS, least: 1024, worth: 500 }
-const QUICK_COPIES: QuickSplitting = QuickSplitting { contexts: 1, alphabet: 64, least: 512, worth: 100 }
+priv const QUICK_CONTEXTS: u64 = 8
+priv const QUICK_LITERALS: QuickSplitting = QuickSplitting { contexts: 1, alphabet: 256, least: 512, worth: 400 }
+priv const QUICK_INSERTS: QuickSplitting = QuickSplitting { contexts: 1, alphabet: COMMANDS, least: 1024, worth: 500 }
+priv const QUICK_COPIES: QuickSplitting = QuickSplitting { contexts: 1, alphabet: 64, least: 512, worth: 100 }
 
 /// Blocks, and how often each type has each symbol.
-struct Divided {
+priv struct Divided {
     blocks: Blocks
     counts: Vec<u32>
 }
@@ -223,7 +223,7 @@ struct Divided {
 /// Finds blocks of `symbols` in one pass: each stretch goes on with the code of the one before,
 /// or goes back to the one before that, or takes a new one.
 @overflow(wrap)
-fn split_quick(symbols: [u16], how: QuickSplitting) -> Divided {
+priv fn split_quick(symbols: [u16], how: QuickSplitting) -> Divided {
     let size = how.contexts * how.alphabet
     let n = symbols.len()
     let blocks = Blocks { types: [0], lengths: [0], count: 1 }

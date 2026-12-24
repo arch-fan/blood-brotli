@@ -19,7 +19,7 @@ fn Shared.new(content: [u8]) -> Shared {
 }
 
 /// The largest distance there is a code for.
-const FARTHEST: u64 = 0x3ff_fffc
+priv const FARTHEST: u64 = 0x3ff_fffc
 
 /// How many bytes from `at` are a copy at `distance`, up to `limit`. Distances up to `near`, the
 /// smallest of `at` and the window, are in the data, and the next ones in the dictionary.

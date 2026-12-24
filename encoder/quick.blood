@@ -50,7 +50,7 @@ fn Quick.new(level: u64, size: u64, most: u64) -> Quick {
 }
 
 /// Makes room for meta-blocks of up to `most` bytes.
-fn Quick.fit(mut q: Quick, most: u64) {
+priv fn Quick.fit(mut q: Quick, most: u64) {
     // First without what there was, which has nothing for later.
     q.room = []
     q.before = []
@@ -70,7 +70,7 @@ fn Quick.shift(mut q: Quick, by: u64) {
     for p in mut table { p = if p > gone { p - gone } else { 0 } }
 }
 
-fn Quick.find(mut q: Quick, data: [u8], reach: u64, mut run: Run) {
+priv fn Quick.find(mut q: Quick, data: [u8], reach: u64, mut run: Run) {
     let (bits, level) = (q.bits, q.level)
     let slab = q.slab.view_of_mut()
     let tags = q.tags.view_of_mut()
@@ -156,7 +156,7 @@ fn Quick.put(mut q: Quick, data: [u8], from: u64, to: u64, reach: u64, lost: u64
 
 /// Puts the positions before `at` that were too near the end of the data in the table.
 @overflow(wrap)
-fn Quick.catch_up(mut q: Quick, data: [u8], at: u64) {
+priv fn Quick.catch_up(mut q: Quick, data: [u8], at: u64) {
     while q.next < at && q.next + 8 <= data.len() {
         remember(std.bytes.load_u64_le(data, q.next), q.next, q.how, q.bits, mut q.slab.view_of_mut(), mut q.tags.view_of_mut())
         q.next += 1
@@ -165,7 +165,7 @@ fn Quick.catch_up(mut q: Quick, data: [u8], at: u64) {
 
 /// As [[look]], for a position with fewer than 16 bytes after it, which it doesn't put in the table.
 @overflow(wrap)
-fn Quick.look_last(q: Quick, data: [u8], at: u64, reach: u64, recent: [u32; 4], least: u64) -> u64 {
+priv fn Quick.look_last(q: Quick, data: [u8], at: u64, reach: u64, recent: [u32; 4], least: u64) -> u64 {
     let best = least
     let limit = data.len() - at
     for k in 0..q.how.recents {
@@ -192,7 +192,7 @@ fn Quick.look_last(q: Quick, data: [u8], at: u64, reach: u64, recent: [u32; 4], 
 
 /// Finds the ops of the last bytes, where [[Quick.find]] doesn't look.
 @overflow(wrap)
-fn Quick.find_last(mut q: Quick, data: [u8], reach: u64, mut run: Run) {
+priv fn Quick.find_last(mut q: Quick, data: [u8], reach: u64, mut run: Run) {
     let size = data.len()
     let at = std.num.max(run.at, 1)
     if size >= 4 * MARGIN {
@@ -259,4 +259,4 @@ fn Quick.find_last(mut q: Quick, data: [u8], reach: u64, mut run: Run) {
 }
 
 /// log2 of how many hashes there are for `size` bytes of data.
-fn quick_bits(how: Search, size: u64) -> u64 { std.num.clamp(if how.ways < 16 { 66 } else { 67 } - (size / how.ways | 1).leading_zeros(), 8, how.bits + 4) - 4 }
+priv fn quick_bits(how: Search, size: u64) -> u64 { std.num.clamp(if how.ways < 16 { 66 } else { 67 } - (size / how.ways | 1).leading_zeros(), 8, how.bits + 4) - 4 }

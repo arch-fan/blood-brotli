@@ -2,29 +2,29 @@
 namespace brotli_encode.core
 
 /// What goes before a word: the prefixes in TRANSFORMS.
-const PREFIXES: [str; 9] = ["", " ", "s ", ", ", "e ", ".", " the ", ".com/", "\u{a0}"]
+priv const PREFIXES: [str; 9] = ["", " ", "s ", ", ", "e ", ".", " the ", ".com/", "\u{a0}"]
 
 /// Longest text a word and its transform make.
-const LONGEST_WORD: u64 = 37
+priv const LONGEST_WORD: u64 = 37
 /// The longest suffix in TRANSFORMS.
-const LONGEST_ENDING: u64 = 8
-const WORD_HASH_BITS: u64 = 14
-const WORD_COUNT: u64 = 13504
-const NO_WORD: u32 = 0xffff_ffff
+priv const LONGEST_ENDING: u64 = 8
+priv const WORD_HASH_BITS: u64 = 14
+priv const WORD_COUNT: u64 = 13504
+priv const NO_WORD: u32 = 0xffff_ffff
 
 /// Where the words of each length start in WORDS.
-const WORD_OFFSETS: [u32; 25] = word_offsets()
+priv const WORD_OFFSETS: [u32; 25] = word_offsets()
 /// Where each hash starts in WORD_LIST.
-const WORD_STARTS: [u16; 16385] = word_starts()
+priv const WORD_STARTS: [u16; 16385] = word_starts()
 /// The words by the hash of their first four bytes, without regard to capitals: length << 11 |
 /// index, and << 16 more bits of the hash.
-const WORD_LIST: [u32; 13504] = word_list()
+priv const WORD_LIST: [u32; 13504] = word_list()
 /// The transforms that leave out the last bytes, by how many.
-const CUTS: [u8; 10] = cuts()
+priv const CUTS: [u8; 10] = cuts()
 /// The one that leaves out the last byte and adds "ing ".
-const ING: u32 = 49
+priv const ING: u32 = 49
 
-fn word_offsets() -> [u32; 25] {
+priv fn word_offsets() -> [u32; 25] {
     let out = [0u32; 25]
     let offset: u32 = 0
     for len in 0..25u64 {
@@ -36,16 +36,16 @@ fn word_offsets() -> [u32; 25] {
 
 @inline
 @overflow(wrap)
-fn word_hash(first: u32) -> u64 {
+priv fn word_hash(first: u32) -> u64 {
     (((first | 0x2020_2020u32) * 0x9e37_79b1u32) >> (32 - WORD_HASH_BITS.to_u32())).to_u64()
 }
 
 /// More bits of the hash, to know most of the other words without looking at them.
 @inline
 @overflow(wrap)
-fn word_tag(first: u32) -> u32 { (((first | 0x2020_2020u32) * 0x9e37_79b1u32) << WORD_HASH_BITS.to_u32()) >> 16 }
+priv fn word_tag(first: u32) -> u32 { (((first | 0x2020_2020u32) * 0x9e37_79b1u32) << WORD_HASH_BITS.to_u32()) >> 16 }
 
-fn word_starts() -> [u16; 16385] {
+priv fn word_starts() -> [u16; 16385] {
     let out = [0u16; 16385]
     for len in 4..25u64 {
         for i in 0..1u64 << WORD_BITS[len] {
@@ -57,10 +57,10 @@ fn word_starts() -> [u16; 16385] {
 }
 
 /// A bit for each value of 16 bits of the hash that some word has.
-const WORD_SOME: [u64; 1024] = word_some()
+priv const WORD_SOME: [u64; 1024] = word_some()
 
 @overflow(wrap)
-fn word_some() -> [u64; 1024] {
+priv fn word_some() -> [u64; 1024] {
     let out = [0u64; 1024]
     for len in 4..25u64 {
         for i in 0..1u64 << WORD_BITS[len] {
@@ -72,7 +72,7 @@ fn word_some() -> [u64; 1024] {
     out
 }
 
-fn word_list() -> [u32; 13504] {
+priv fn word_list() -> [u32; 13504] {
     let out = [0u32; 13504]
     let next = WORD_STARTS
     for len in 4..25u64 {
@@ -86,7 +86,7 @@ fn word_list() -> [u32; 13504] {
     out
 }
 
-fn cuts() -> [u8; 10] {
+priv fn cuts() -> [u8; 10] {
     let out = [0u8; 10]
     for t in 0..TRANSFORMS.len() {
         let change = TRANSFORMS[t].1.to_u64()
@@ -97,18 +97,18 @@ fn cuts() -> [u8; 10] {
 
 /// Where the transforms of each prefix (nine) and change (none, first capital, all capitals)
 /// start in GROUP_LIST.
-const GROUP_STARTS: [u8; 28] = group_starts()
-const GROUP_LIST: [u8; 121] = group_list()
+priv const GROUP_STARTS: [u8; 28] = group_starts()
+priv const GROUP_LIST: [u8; 121] = group_list()
 
 /// The group of a transform, or 27 for those that leave bytes out.
-fn group_of(t: u64) -> u64 {
+priv fn group_of(t: u64) -> u64 {
     let (before, change, _) = TRANSFORMS[t]
     if change >= 3 { return 27 }
     for p in 0..9u64 { if PREFIXES[p] == before { return p * 3 + change.to_u64() } }
     27
 }
 
-fn group_starts() -> [u8; 28] {
+priv fn group_starts() -> [u8; 28] {
     let out = [0u8; 28]
     for t in 0..TRANSFORMS.len() {
         let g = group_of(t)
@@ -118,7 +118,7 @@ fn group_starts() -> [u8; 28] {
     out
 }
 
-fn group_list() -> [u8; 121] {
+priv fn group_list() -> [u8; 121] {
     let out = [0u8; 121]
     let next = GROUP_STARTS
     for t in 0..TRANSFORMS.len() {
@@ -143,7 +143,7 @@ fn Words.new() -> Words { Words { best: [NO_WORD; 38], longest: 0, least: 0 } }
 
 @inline
 @overflow(wrap)
-fn Words.offer(mut w: Words, len: u64, transform: u32, word: u64, index: u32) {
+priv fn Words.offer(mut w: Words, len: u64, transform: u32, word: u64, index: u32) {
     if len <= w.least { return }
     let packed = ((((transform << WORD_BITS[word]) + index)) << 5) | word.to_u32()
     if packed < w.best[len] { w.best[len] = packed }
@@ -152,7 +152,7 @@ fn Words.offer(mut w: Words, len: u64, transform: u32, word: u64, index: u32) {
 
 /// Tries every ending after a word that `text` has whole at `at`.
 @overflow(wrap)
-fn Words.endings(mut w: Words, text: [u8], at: u64, group: u64, word: u64, index: u32) {
+priv fn Words.endings(mut w: Words, text: [u8], at: u64, group: u64, word: u64, index: u32) {
     let rest = text[at + word..]
     for t in GROUP_LIST[GROUP_STARTS[group].to_u64()..GROUP_STARTS[group + 1].to_u64()] {
         let suffix: [u8] = TRANSFORMS[t.to_u64()].2
@@ -177,9 +177,9 @@ fn Words.find(mut w: Words, text: [u8], least: u64) -> u64 {
 }
 
 /// The first bytes of the prefixes, a bit for each one.
-const WORD_PREFIXED: [u64; 4] = word_prefixed()
+priv const WORD_PREFIXED: [u64; 4] = word_prefixed()
 
-fn word_prefixed() -> [u64; 4] {
+priv fn word_prefixed() -> [u64; 4] {
     let out = [0u64; 4]
     for p in 1..PREFIXES.len() {
         let prefix: [u8] = PREFIXES[p]
@@ -190,7 +190,7 @@ fn word_prefixed() -> [u64; 4] {
 
 @inline(never)
 @overflow(wrap)
-fn Words.find_all(mut w: Words, text: [u8], least: u64) -> u64 {
+priv fn Words.find_all(mut w: Words, text: [u8], least: u64) -> u64 {
     if text.len() < 4 { return 0 }
     w.longest = 0
     w.least = least
@@ -207,7 +207,7 @@ fn Words.find_all(mut w: Words, text: [u8], least: u64) -> u64 {
 }
 
 @overflow(wrap)
-fn Words.find_after(mut w: Words, text: [u8], p: u64, at: u64) {
+priv fn Words.find_after(mut w: Words, text: [u8], p: u64, at: u64) {
     let first = std.bytes.load_u32_le(text, at)
     let slot = word_hash(first)
     let tag = word_tag(first)
