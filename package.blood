@@ -1,6 +1,6 @@
 Package {
     name: "brotli_encode"
-    version: "0.2.0"
+    version: "0.3.0"
     caps: []
     test_deps: [Dep { name: "brotli", source: .Blood }]
     // apm_modules/ is where apm downloads the Blood skill, which has examples in Blood.
