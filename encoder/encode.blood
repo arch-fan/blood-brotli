@@ -158,13 +158,7 @@ fn Core.put_quick(mut c: Core, shared: Shared, data: [u8], from: u64, to: u64, l
     let shorter = true
     if !c.plain {
         let commands = c.greedy.commands(shared, data, from, to, c.reach, mut recent)
-        // Farther than that, distances have a symbol that ops don't.
-        if c.how.division == .Whole && c.reach + shared.bytes.len() < 1 << 25 {
-            put_commands(data, from, to, last, commands, mut c.w)
-        } else {
-            let mode = best_mode(data, from, commands)
-            MetaBlock.build(data, from, move commands, mode, c.how.division).put(data, from, to - from, last, mut c.w)
-        }
+        c.put_given(data, from, to, last, move commands, shared.bytes.len())
     } else if c.level == 0 {
         shorter = c.fast.put(data, from, to, c.reach, last, mut recent, mut c.w)
     } else {
@@ -176,6 +170,37 @@ fn Core.put_quick(mut c: Core, shared: Shared, data: [u8], from: u64, to: u64, l
     }
     c.w.back(start, place)
     put_stored(data[from..to], last, mut c.w)
+}
+
+/// With fewer literals than this, text takes less with one code for all of them, if there is no more data
+/// than this: with more, there may be many commands, which take less with codes of their own.
+const FEW_LITERALS: u64 = 384
+const FEW_BYTES: u64 = 1 << 12
+
+/// Writes `data[from..to]` with these commands, which may copy from a dictionary of `given` bytes.
+fn Core.put_given(mut c: Core, data: [u8], from: u64, to: u64, last: bool, move commands: Vec<Command>, given: u64) {
+    let (start, place) = (c.w.out.len(), c.w.place)
+    let literals = literals_of(data, from, commands)
+    let taken = literals.len()
+    literals.push_bytes([0u8; 8])
+    let (division, few) = (c.how.division, taken < FEW_LITERALS)
+    let text = if division == .Whole { true } else if few { !literals.view_of()[0..taken].any { b => is_odd(b) } } else { is_text(literals.view_of()[0..taken]) }
+    // Whether to try it as the levels without a dictionary do, which is fast, and smaller for few literals
+    // and for many that are not text. Farther than that, distances have a symbol that ops don't.
+    let plain = c.reach + given < 1 << 25 && (division == .Whole || few || (division == .Quick && !text))
+    let how = SEARCHES[std.num.max(c.level, 1) - 1]
+    if plain {
+        put_commands(data, from, to, last, commands, literals, how, mut c.w)
+        if division == .Whole || (few && text && to - from <= FEW_BYTES) { return }
+    }
+    let size = c.w.len()
+    let mode = best_mode(data, from, commands)
+    let block = MetaBlock.build(data, from, move commands, mode, division)
+    if plain { c.w.back(start, place) }
+    block.put(data, from, to - from, last, mut c.w)
+    if !plain || c.w.len() < size { return }
+    c.w.back(start, place)
+    put_commands(data, from, to, last, block.commands, literals, how, mut c.w)
 }
 
 /// Writes `data[from..to]` with the cheapest commands, or the data as it is if that is smaller.

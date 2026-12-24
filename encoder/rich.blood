@@ -34,16 +34,18 @@ fn Rich.fit(mut r: Rich, taken: u64) {
     r.symbols = Vec.filled(2 * (taken + taken / 4) + 32, 0u8)
 }
 
+/// Whether text in UTF-8 doesn't have this byte.
+@inline(always)
+@overflow(wrap)
+fn is_odd(b: u8) -> bool { b < 9 || b >= 0xf5 || b - 14 < 18 }
+
 /// Whether there are few bytes that text in UTF-8 doesn't have.
 @inline(never)
 @overflow(wrap)
 fn is_text(bytes: [u8]) -> bool {
     let odd: u64 = 0
     // Some of them are enough.
-    for i in 0..bytes.len() / 4 {
-        let b = bytes[4 * i]
-        odd += if b < 9 || b >= 0xf5 || b - 14 < 18 { 1 } else { 0 }
-    }
+    for i in 0..bytes.len() / 4 { odd += if is_odd(bytes[4 * i]) { 1 } else { 0 } }
     odd * 128 < bytes.len()
 }
 

@@ -194,9 +194,9 @@ fn copy_context(c: Command) -> u64 { std.num.min(c.length().to_u64(), 5) - 2 }
 /// Bits that a new code for bytes has to save, one after another.
 const BEST_WORTH: u64 = 350
 
-/// All the literals of `commands`, one after another.
+/// All the literals of `commands`, one after another. There is room for a few bytes more.
 fn literals_of(data: [u8], from: u64, commands: Vec<Command>) -> Vec<u8> {
-    let out: Vec<u8> = []
+    let out: Vec<u8> = Vec.with_capacity(literals_in(commands) + 8)
     let at = from
     for c in commands {
         out.push_bytes(data[at..at + c.insert.to_u64()])

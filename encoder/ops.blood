@@ -151,17 +151,19 @@ fn put_ops(len: u64, last: bool, ops: [u8], literals: [u8], taken: u64, mut slab
     w.place = place
 }
 
-/// Writes a meta-block for `data[from..to]` with [[put_ops]], given its commands. Distances have to be
-/// under 2^25.
+/// Writes a meta-block for `data[from..to]` as [[Quick.put]] does, given its commands and their literals, with 8 bytes more.
+/// Distances have to be under 2^25.
 @overflow(wrap)
-fn put_commands(data: [u8], from: u64, to: u64, last: bool, commands: Vec<Command>, mut w: brotli_encode.bits.Writer) {
+fn put_commands(
+    data: [u8], from: u64, to: u64, last: bool, commands: Vec<Command>, literals: Vec<u8>, how: Search, mut w: brotli_encode.bits.Writer,
+) {
     let slab: Vec<u32> = Vec.filled(OPS_SIZE, 0u32)
     let ops: Vec<u8> = Vec.filled(commands.len() * OP_BYTES, 0u8)
-    let literals: Vec<u8> = Vec.with_capacity(to - from + 8)
+    let before: Vec<u16> = Vec.with_capacity(if how.worth > 0 { commands.len() } else { 0 })
     let at = from
     for i in 0..commands.len() {
         let c = commands[i]
-        literals.push_bytes(data[at..at + c.insert.to_u64()])
+        if how.worth > 0 { before.push(two_before(data, at)) }
         at += c.size()
         let code = c.distance.to_u64()
         let far = if code < 16 { (code, 0u64, 0u64) } else { distance_symbol(code - 15) }
@@ -170,9 +172,13 @@ fn put_commands(data: [u8], from: u64, to: u64, last: bool, commands: Vec<Comman
         slab[OPS_SEEN + op.command()] += 1
         slab[OPS_FAR_SEEN + op.far()] += 1
     }
-    let taken = literals.len()
-    literals.push_bytes([0u8; 8])
-    put_ops(to - from, last, ops, literals, taken, mut slab.view_of_mut(), mut w)
+    let taken = literals.len() - 8
+    if how.worth > 0 {
+        let rich = Rich.new()
+        rich.put(to - from, last, ops, before, literals, taken, how, mut slab.view_of_mut(), mut w)
+    } else {
+        put_ops(to - from, last, ops, literals, taken, mut slab.view_of_mut(), mut w)
+    }
 }
 
 @inline(never)
