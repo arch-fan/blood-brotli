@@ -75,11 +75,11 @@ pub struct Tree {
     next: u64
 }
 
-/// A tree for `size` bytes of data. None for no bytes.
+/// A tree for `size` bytes of data, under 4 GiB, that finds copies from up to `window` bytes back and
+/// compares up to `depth` earlier positions with each one. None for no bytes: it can't be given any.
 pub fn Tree.new(size: u64, window: u64, depth: u64) -> Tree {
-    let reach = std.num.min(size, window) + 1
-    let bits = std.num.clamp(64 - reach.leading_zeros(), 10, 19) - 2
-    let slots = 1u64 << (64 - reach.leading_zeros())
+    let slots = tree_slots(size, window)
+    let bits = std.num.clamp(slots.trailing_zeros(), 10, 19) - 2
     Tree {
         window
         depth
@@ -91,6 +91,9 @@ pub fn Tree.new(size: u64, window: u64, depth: u64) -> Tree {
         next: 0
     }
 }
+
+/// How many positions a [[Tree]] for `size` bytes remembers: a power of two.
+fn tree_slots(size: u64, window: u64) -> u64 { 1 << (64 - (std.num.min(size, window) + 1).leading_zeros()) }
 
 /// Follows the data when its first `by` bytes go: a multiple of the size of the window.
 pub fn Tree.shift(mut t: Tree, by: u64) {
@@ -257,29 +260,24 @@ pub const HASHED: u64 = 8
 /// Up to this much data, a [[Table]] has a chain. With more, jumping all over it takes longer.
 const CHAINED: u64 = 1 << 17
 
-/// A table with `2^bits` hashes of `width` bytes and `2^ways_log` positions for each.
-pub fn Table.new(bits: u64, ways_log: u64, width: u64) -> Table { new_table(bits, ways_log, width, .None) }
-
 /// A table for `size` bytes of data, or somewhat more, with up to `2^most_bits` hashes of `width` bytes and
 /// `2^ways_log` positions for each.
 pub fn Table.for_size(size: u64, most_bits: u64, ways_log: u64, width: u64) -> Table {
-    let bits = std.num.min(most_bits, std.num.max(64 - size.leading_zeros(), 8))
-    new_table(bits, ways_log, width, if ways_log > 1 && size <= CHAINED { .Some(size) } else { .None })
-}
-
-/// `chain` is how much data there will be, if the table has a chain.
-fn new_table(bits: u64, ways_log: u64, width: u64, chain: Option<u64>) -> Table {
-    let chained = chain.is_some()
+    let bits = table_bits(size, most_bits)
+    let chained = ways_log > 1 && size <= CHAINED
     Table {
         width_shift: 64 - 8 * width
         hash_shift: 64 - bits
         ways_log
         slots: Vec.filled(1 << (bits + if chained { 0 } else { ways_log }), 0u32)
-        chain: Vec.with_capacity(chain.unwrap_or(0))
+        chain: Vec.with_capacity(if chained { size } else { 0 })
         chained
         given: Vec.filled(if chained || ways_log == 0 { 0 } else { 1 << bits }, 0u16)
     }
 }
+
+/// log2 of how many hashes a [[Table]] has for `size` bytes.
+fn table_bits(size: u64, most: u64) -> u64 { std.num.min(most, std.num.max(64 - size.leading_zeros(), 8)) }
 
 pub fn Table.shift(mut t: Table, by: u64) {
     shift_all(mut t.slots, by.to_u32())
@@ -296,14 +294,8 @@ pub fn Table.hash(t: Table, data: [u8], at: u64) -> u64 {
     ((std.bytes.load_u64_le(data, at) << t.width_shift) * 0x9e37_79b9_7f4a_7c15) >> t.hash_shift
 }
 
-/// The position plus one that was given `back` turns ago, or 0.
-pub fn Table.seen(t: Table, hash: u64, back: u64) -> u64 {
-    let seen: u64 = 0
-    for turn in 0..back + 1 { if turn == 0 || seen > 0 { seen = t.seen_before(hash, turn, seen) } }
-    seen
-}
-
-/// The same, if `later` is the one given just after it.
+/// The position plus one that was given `back` turns ago, or 0. `later` is the one given just after it, if
+/// `back` is not 0.
 @inline
 @overflow(wrap)
 pub fn Table.seen_before(t: Table, hash: u64, back: u64, later: u64) -> u64 {

@@ -55,7 +55,7 @@ fn Core.new(shared: Shared, asked: u8, window_log: u64, size: u64, most: u64) ->
         begun: false
         w: brotli_encode.bits.Writer.new()
         recent: [4, 11, 15, 16]
-        fast: Fast.new(if plain && level == 0 { std.num.clamp(64 - size.leading_zeros(), 9, FAST_BITS) } else { 0 })
+        fast: Fast.new(if plain && level == 0 { fast_bits(size) } else { 0 })
         quick: Quick.new(if plain { level.to_u64() } else { 0 }, within, most)
         greedy: Greedy.new(how.clone(), if slow || plain { 0 } else { within })
         tree: brotli_encode.matches.Tree.new(if how.rounds > 1 { size } else { 0 }, reach, how.depth)
@@ -487,9 +487,9 @@ fn Stream.finish(move s: Stream, shared: Shared, mut out: Vec<u8>) {
 /// Whether what it looks up would be larger for `size` bytes of data.
 fn Core.would_grow(c: Core, size: u64) -> bool {
     let within = std.num.min(size, c.reach)
-    if c.how.rounds > 1 { return 64 - (within + 1).leading_zeros() > 64 - c.tree.mask.leading_zeros() }
+    if c.how.rounds > 1 { return brotli_encode.matches.tree_slots(size, c.reach) > c.tree.mask + 1 }
     if c.how.rounds == 1 { return shelf_bits(within) > c.shelf.bits }
-    if !c.plain { return std.num.min(c.greedy.how.bits, std.num.max(64 - within.leading_zeros(), 8)) > 64 - c.greedy.table.hash_shift }
-    if c.level == 0 { return std.num.clamp(64 - size.leading_zeros(), 9, FAST_BITS) > 64 - c.fast.hash_shift }
+    if !c.plain { return brotli_encode.matches.table_bits(within, c.how.bits) > 64 - c.greedy.table.hash_shift }
+    if c.level == 0 { return fast_bits(size) > 64 - c.fast.hash_shift }
     quick_bits(c.quick.how, within) > c.quick.bits
 }

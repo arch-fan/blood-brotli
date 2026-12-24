@@ -62,7 +62,6 @@ test "finds the longest match" {
 fn last_ones(t: Table, hash: u64) -> [u64; 2] {
     let last = t.seen_before(hash, 0, 0)
     let before = t.seen_before(hash, 1, last)
-    assert [t.seen(hash, 0), t.seen(hash, 1)] == [last, before]
     [last, before]
 }
 
@@ -70,7 +69,7 @@ test "a table has the last positions of each hash, the newest first" {
     let data = "abcdefgh--abcdefgh--abcdefgh--abcdefgh"
     let size = data.len()
     // Together, and in a chain.
-    for made in [Table.new(8, 1, 5), Table.for_size(size, 16, 1, 5), Table.for_size(size, 16, 2, 5)] {
+    for made in [Table.for_size(size, 16, 1, 5), Table.for_size(size, 16, 2, 5)] {
         let t = made.clone()
         assert t.chained == (t.ways_log == 2)
         let hash = t.hash(data, 0)

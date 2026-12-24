@@ -111,6 +111,9 @@ fn fast_codes(commands: [u32], distances: [u32], mut w: brotli_encode.bits.Write
     out
 }
 
+/// log2 of how many hashes there are for `size` bytes of data.
+fn fast_bits(size: u64) -> u64 { std.num.clamp(64 - size.leading_zeros(), 9, FAST_BITS) }
+
 /// With `2^bits` hashes. None for no bits.
 fn Fast.new(bits: u64) -> Fast {
     if bits == 0 { return Fast { hash_shift: 0, used: 0, group: 0, header: [], bits: 0, slab: [] } }
