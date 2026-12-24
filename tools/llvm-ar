@@ -1,0 +1,3 @@
+#!/bin/sh
+# What blood calls to put a static library together. It finds it by its name (BLOOD_LLVM_BIN).
+exec zig ar "$@"

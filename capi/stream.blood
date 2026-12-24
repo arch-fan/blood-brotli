@@ -1,0 +1,161 @@
+/// A stream as Google's `BrotliEncoderState` has it. [[brotli_encode.Encoder]] writes all it has ready, and C
+/// takes it when it has room, so this keeps it until then. There are no pointers here: those are in `abi.blood`.
+namespace capi
+
+/// The values of `BrotliEncoderOperation`.
+const PROCESS: u32 = 0
+const FLUSH: u32 = 1
+const FINISH: u32 = 2
+const METADATA: u32 = 3
+
+/// The values of `BrotliEncoderParameter`.
+priv const QUALITY: u32 = 1
+priv const WINDOW: u32 = 2
+priv const NO_CONTEXTS: u32 = 4
+priv const SIZE_HINT: u32 = 5
+priv const DIRECT_DISTANCES: u32 = 8
+priv const OFFSET: u32 = 9
+
+/// The most that a block of metadata can have.
+priv const MOST_METADATA: u64 = 1 << 24
+
+struct Stream {
+    options: brotli_encode.EncodeOptions
+    /// It takes no memory until it has data.
+    encoder: brotli_encode.Encoder
+    /// Whether `encoder` has the options: they can't change any more.
+    begun: bool = false
+    /// Whether `encoder` was given anything.
+    fed: bool = false
+    ended: bool = false
+    /// Whether the last call wrote a block of metadata.
+    metadata: bool = false
+    /// What it wrote, which C has taken up to `at`.
+    out: Vec<u8> = []
+    at: u64 = 0
+    /// How much C has taken in all.
+    total: u64 = 0
+}
+
+/// What a call took of its input and wrote to its output.
+@derive(Copy, Eq, Show)
+struct Step {
+    taken: u64
+    written: u64
+}
+
+fn Stream.new() -> Stream { Stream { options: brotli_encode.EncodeOptions.standard(), encoder: brotli_encode.Encoder.new() } }
+
+/// The options for any numbers: those out of range are taken as the nearest one, as Google's encoder does.
+/// Windows over 24 are not of RFC 7932, and Google's encoder uses them.
+fn options_of(quality: i32, lgwin: i32) -> brotli_encode.EncodeOptions {
+    let options = brotli_encode.EncodeOptions.standard()
+    set_level(quality, mut options)
+    set_window(lgwin, mut options)
+    options
+}
+
+priv fn set_level(quality: i32, mut options: brotli_encode.EncodeOptions) {
+    options.level = brotli_encode.Level(std.num.clamp(quality, 0, 11).to_u8())
+}
+
+priv fn set_window(lgwin: i32, mut options: brotli_encode.EncodeOptions) {
+    options.window_log = brotli_encode.WindowLog(std.num.clamp(lgwin, 10, 24).to_u64())
+}
+
+/// Changes a parameter, or returns false if it can't. Those that `brotli_encode` has no use for change
+/// nothing, except the one that would need another stream than the one that it writes.
+fn Stream.set(mut s: Stream, parameter: u32, value: u32) -> bool {
+    if s.begun || parameter > OFFSET { return false }
+    // C gives an int as the unsigned number with the same bits.
+    let signed = value.cast_signed()
+    match parameter {
+        QUALITY => set_level(signed, mut s.options)
+        WINDOW => set_window(signed, mut s.options)
+        SIZE_HINT => { s.options.size_hint = value.to_u64() }
+        NO_CONTEXTS => return value <= 1
+        OFFSET => return value == 0
+        _ => ()
+    }
+    true
+}
+
+/// Whether there is something for C to take.
+fn Stream.has_more(s: Stream) -> bool { s.at < s.out.len() }
+
+fn Stream.is_finished(s: Stream) -> bool { s.ended && !s.has_more() }
+
+/// Does `operation` with `input` and writes what fits in `output`. It takes all of `input`, or nothing while
+/// there is something for C to take, so that what is kept does not grow without end. None if it can't be done.
+fn Stream.step(mut s: Stream, operation: u32, input: [u8], mut output: [u8]) -> Option<Step> {
+    if operation > METADATA || (s.ended && !input.is_empty()) { return .None }
+    if operation == METADATA && input.len() > MOST_METADATA { return .None }
+    let written = s.give(mut output)
+    if s.has_more() || s.ended { return .Some(Step { taken: 0, written }) }
+    // C repeats the call until it has the whole block: that is not another one, without anything.
+    let again = s.metadata && operation == METADATA && input.is_empty()
+    s.metadata = false
+    if again { return .Some(Step { taken: 0, written }) }
+    s.out.clear()
+    s.at = 0
+    s.write(operation, input)
+    let more = s.give(mut output[written..])
+    .Some(Step { taken: input.len(), written: written + more })
+}
+
+/// Puts in `out` what comes out of `operation`.
+priv fn Stream.write(mut s: Stream, operation: u32, input: [u8]) {
+    if !s.begun {
+        s.begun = true
+        s.encoder = brotli_encode.Encoder.with_options(s.options)
+    }
+    if operation == FINISH {
+        s.ended = true
+        if !s.fed {
+            // This is all there is.
+            let _ = brotli_encode.compress_with_options_into(input, s.options, mut s.out)
+            return
+        }
+    }
+    if operation != METADATA && !input.is_empty() {
+        s.fed = true
+        s.encoder.push(input, mut s.out)
+    }
+    match operation {
+        PROCESS => ()
+        FINISH => std.mem.replace(mut s.encoder, brotli_encode.Encoder.new()).finish(mut s.out)
+        _ => {
+            s.fed = true
+            s.encoder.flush(mut s.out)
+            if operation == METADATA {
+                s.metadata = true
+                push_metadata(input, mut s.out)
+            }
+        }
+    }
+}
+
+/// Writes a block of metadata (RFC 7932, section 9.2), for a stream that is at the start of a byte.
+priv fn push_metadata(bytes: [u8], mut out: Vec<u8>) {
+    // How many bytes its length takes.
+    let long: u64 = if bytes.is_empty() { 0 } else if bytes.len() <= 1 << 8 { 1 } else if bytes.len() <= 1 << 16 { 2 } else { 3 }
+    let head = 6 | (long << 4) | if long > 0 { (bytes.len() - 1) << 6 } else { 0 }
+    for k in 0..long + 1 { out.push(((head >> (8 * k)) & 0xff).to_u8()) }
+    out.push_bytes(bytes)
+}
+
+/// Copies to `output` what fits.
+priv fn Stream.give(mut s: Stream, mut output: [u8]) -> u64 {
+    let from = s.at
+    let size = s.take(output.len())
+    let _ = std.slice.copy_from(mut output[0..size], s.out.view_of()[from..from + size])
+    size
+}
+
+/// Counts up to `most` bytes from `at` on as taken, and returns how many. They stay there until the next [[Stream.step]].
+fn Stream.take(mut s: Stream, most: u64) -> u64 {
+    let size = std.num.min(most, s.out.len() - s.at)
+    s.at += size
+    s.total += size
+    size
+}

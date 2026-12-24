@@ -1,0 +1,14 @@
+/// `brotli_encode` as a library for C, with the functions of Google's `brotli/encode.h`. A package apart
+/// because it needs FFI, and whoever uses `brotli_encode` from Blood should not have to allow it.
+/// `mise run capi` builds it.
+Package {
+    name: "capi"
+    caps: []
+    deps: [Dep { name: "brotli_encode", source: .Path { path: ".." } }]
+    test_deps: [Dep { name: "brotli", source: .Blood }]
+    ffi: Ffi { symbols: ["BrotliEncoder*", "blood_brotli_*"] }
+    batches: [
+        Batch { name: "capi", include: ["capi/*.blood"], exclude: ["capi/*_tests.blood"] }
+        Batch { name: "capi_tests", marks: [.Test, .Leaf], include: ["capi/*_tests.blood"] }
+    ]
+}

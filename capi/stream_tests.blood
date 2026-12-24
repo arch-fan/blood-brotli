@@ -1,0 +1,83 @@
+namespace capi
+
+priv const TEXT: str = "brotli brotli brotli brotli brotli brotli brotli brotli"
+
+priv fn check_decodes(stream: [u8], want: [u8]) fails { brotli.Error } {
+    assert brotli.decompress(stream, want.len() + 1)? == want
+}
+
+/// Does `operation` with `room` bytes of output each time, as a program in C has to, and adds what comes out to `out`.
+priv fn run(mut s: Stream, operation: u32, input: [u8], room: u64, mut out: Vec<u8>) {
+    let left = input.len()
+    while left > 0 || s.has_more() {
+        let page: Vec<u8> = Vec.filled(room, 0u8)
+        let answer = s.step(operation, input[input.len() - left..], mut page)
+        assert answer is .Some(_)
+        let .Some(step) = answer else { return }
+        left -= step.taken
+        out.push_bytes(page.view_of()[0..step.written])
+        assert s.total == out.len()
+    }
+}
+
+test "what does not fit is kept until there is room" {
+    for room in [1u64, 3, 1000] {
+        let s = Stream.new()
+        let out: Vec<u8> = []
+        run(mut s, PROCESS, TEXT, room, mut out)
+        // Nothing to take yet, so this starts the flush.
+        let none: Vec<u8> = []
+        assert s.step(FLUSH, "", mut none) == .Some(Step { taken: 0, written: 0 }) && s.has_more()
+        // No input goes in before that.
+        assert s.step(PROCESS, TEXT, mut none) == .Some(Step { taken: 0, written: 0 })
+        run(mut s, FLUSH, "", room, mut out)
+        assert !s.is_finished() && s.step(FINISH, TEXT, mut none) == .Some(Step { taken: TEXT.len(), written: 0 })
+        assert !s.is_finished()
+        run(mut s, FINISH, "", room, mut out)
+        assert s.is_finished()
+        check_decodes(out, "$TEXT$TEXT")?
+    }
+}
+
+test "all at once is what compress writes" {
+    let s = Stream.new()
+    let out: Vec<u8> = []
+    run(mut s, FINISH, TEXT, 7, mut out)
+    assert out == brotli_encode.compress(TEXT)
+}
+
+test "nothing comes after the end" {
+    let s = Stream.new()
+    let page: Vec<u8> = Vec.filled(10, 0u8)
+    assert s.step(FINISH, "", mut page) == .Some(Step { taken: 0, written: 1 }) && s.is_finished()
+    assert s.step(FINISH, "", mut page) == .Some(Step { taken: 0, written: 0 })
+    assert s.step(PROCESS, "x", mut page) is .None && s.step(4, "", mut page) is .None
+    assert s.total == 1
+}
+
+test "metadata of each length of its size" {
+    for size in [0u64, 1, 256, 257, 65536, 65537] {
+        let s = Stream.new()
+        let out: Vec<u8> = []
+        let note: Vec<u8> = Vec.filled(size, 7u8)
+        run(mut s, PROCESS, TEXT, 100000, mut out)
+        run(mut s, METADATA, note, 100000, mut out)
+        run(mut s, FINISH, TEXT, 100000, mut out)
+        check_decodes(out, "$TEXT$TEXT")?
+    }
+    let none: Vec<u8> = []
+    let s = Stream.new()
+    assert s.step(METADATA, Vec.filled((1 << 24) + 1, 0u8), mut none) is .None
+}
+
+test "parameters out of range are the nearest one, and do not change once there is data" {
+    let s = Stream.new()
+    assert s.set(1, 99) && s.options.level == 11 && s.set(1, 0xffff_ffff) && s.options.level == 0
+    assert s.set(2, 30) && s.options.window_log == 24 && s.set(2, 0) && s.options.window_log == 10
+    assert s.set(5, 1000) && s.options.size_hint == 1000
+    assert !s.set(4, 2) && !s.set(9, 1) && s.set(9, 0) && !s.set(10, 0)
+    let none: Vec<u8> = []
+    assert s.step(PROCESS, "", mut none) is .Some(_) && !s.set(1, 5)
+    let options = options_of(-1, 25)
+    assert options.level == 0 && options.window_log == 24
+}

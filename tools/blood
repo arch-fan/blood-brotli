@@ -4,7 +4,7 @@
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 export XDG_CACHE_HOME="$root/target/blood/cache" BLOOD_DB="$root/target/blood/store"
-export BLOOD_CC="$root/tools/blood-cc" BLOOD_MUSL_SYSROOT="$root/target/blood/musl"
+export BLOOD_CC="$root/tools/blood-cc" BLOOD_LLVM_BIN="$root/tools" BLOOD_MUSL_SYSROOT="$root/target/blood/musl"
 export BLOOD_TOOLCHAIN_AUTO=0
 mkdir -p "$XDG_CACHE_HOME" "$(dirname "$BLOOD_DB")"
 "$root/tools/musl-sysroot" "$BLOOD_MUSL_SYSROOT"

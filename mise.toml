@@ -56,6 +56,16 @@ depends = ["fetch", "google"]
 # Arguments go to the last command: `mise run compare 5 11 README.md` tries two levels and a file.
 run = ["tools/blood build compare.main -o target/compare", "tools/compare"]
 
+[tasks.capi]
+description = "Build the library for C in target/capi: lib/libblood_brotli.a, lib/libblood_brotli.so and include/brotli/encode.h"
+depends = ["fetch"]
+run = "tools/capi"
+
+[tasks.capi-test]
+description = "Test the library for C with programs in C, and Google's encoder with the same ones"
+depends = ["capi", "google"]
+run = "tools/capi-test"
+
 [tasks.install-check]
 description = "Install the last commit from Git in an empty project and compress with it"
 run = "tools/install-check"

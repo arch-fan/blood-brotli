@@ -1,0 +1,144 @@
+/// The functions of Google's `brotli/encode.h`, with its names, its types and what it says they do. Here there is
+/// only what C needs: pointers, and streams that last from one call to another.
+///
+/// A trap does not end the program: the function returns zero, which is how all of these say that they failed.
+namespace capi
+
+/// The version of Google's library that this follows, 1.2.1, as `BROTLI_MAKE_HEX_VERSION` writes it.
+priv const VERSION: u32 = 1 << 24 | 2 << 12 | 1
+
+/// This library, called by itself. Blood can't make a `[u8]` of a pointer and a size, but its functions for C get
+/// one, without a copy: those named `blood_brotli_*` are here for that.
+priv shareable extern service Lend {
+    priv fn compress(input: Option<std.ffi.Ptr<u8>>, input_size: std.ffi.CSize, output: Option<std.ffi.MutPtr<u8>>, output_size: std.ffi.CSize, quality: i32, lgwin: i32) -> u64 = "blood_brotli_compress";
+    priv fn step(state: u64, operation: u32, input: Option<std.ffi.Ptr<u8>>, input_size: std.ffi.CSize, output: Option<std.ffi.MutPtr<u8>>, output_size: std.ffi.CSize, mut taken: u64, mut written: u64, mut total: u64) -> bool = "blood_brotli_step";
+    priv fn address(bytes: [u8]) -> Option<std.ffi.Ptr<u8>> = "blood_brotli_address";
+}
+
+@c_fn("blood_brotli_compress")
+priv fn compress_lent(input: [u8], mut output: [u8], quality: i32, lgwin: i32) -> u64 {
+    let out: Vec<u8> = []
+    let size = brotli_encode.compress_with_options_into(input, options_of(quality, lgwin), mut out)
+    if size > output.len() { return 0 }
+    std.slice.copy_from(mut output[0..size], out)
+}
+
+@c_fn("blood_brotli_step")
+priv fn step_lent(state: u64, operation: u32, input: [u8], mut output: [u8], mut taken: u64, mut written: u64, mut total: u64) -> bool {
+    let .Claimed(claim) = move std.hot.try_box_lease<Stream>(state, KEY) else { return false }
+    let (lease, s) = move claim
+    let step = s.step(operation, input, mut output)
+    total = s.total
+    std.hot.box_restore(move lease, move s)
+    let .Some(done) = step else { return false }
+    taken = done.taken
+    written = done.written
+    true
+}
+
+@c_fn("blood_brotli_address")
+priv fn address_lent(at: Option<std.ffi.Ptr<u8>>, _size: std.ffi.CSize) -> Option<std.ffi.Ptr<u8>> { at }
+
+@export("BrotliEncoderVersion")
+priv fn version() -> u32 { VERSION }
+
+@export("BrotliEncoderMaxCompressedSize")
+priv fn max_compressed_size(input_size: std.ffi.CSize) -> std.ffi.CSize {
+    std.ffi.CSize.from_u64(max_size(input_size.to_u64()))
+}
+
+/// 0 if it does not fit in 64 bits. `brotli_encode` never writes that much: what it can't compress takes 4 bytes
+/// more for each meta-block, and those are larger than 16 KiB.
+priv fn max_size(size: u64) -> u64 {
+    if size == 0 { return 2 }
+    size.checked_add(4 * (size >> 14) + 6) ?? 0
+}
+
+@export("BrotliEncoderCompress")
+priv fn compress(quality: i32, lgwin: i32, _mode: u32, input_size: std.ffi.CSize, input: Option<std.ffi.Ptr<u8>>, encoded_size: std.ffi.MutPtr<u64>, encoded: Option<std.ffi.MutPtr<u8>>) -> i32 {
+    provide { std.Unsafe, Lend } {
+        let room = encoded_size.read()
+        encoded_size.write(0)
+        if room == 0 { return 0 }
+        let size = Lend.compress(input, input_size, encoded, std.ffi.CSize.from_u64(room), quality, lgwin)
+        encoded_size.write(size)
+        if size > 0 { 1 } else { 0 }
+    }
+}
+
+/// What C has of a stream: a number that says which one it is, and not an address. `std.hot` only gives the stream
+/// to one thread at a time, and to nobody once it is destroyed.
+priv const KEY: std.hot.BoxKey<Stream> = std.hot.box_key<Stream>()
+priv const NO_STATE: u64 = 0
+
+/// 0 too when it is given functions to get memory with: Blood has its own, and whoever gives them may count on them
+/// to free it all, or to limit it.
+@export("BrotliEncoderCreateInstance")
+priv fn create(alloc: u64, free: u64, _context: u64) -> u64 {
+    if alloc != 0 || free != 0 { return NO_STATE }
+    match std.hot.try_box_new_shared<Stream>(Stream.new()) {
+        .Ok(state) => state
+        .Err(_) => NO_STATE
+    }
+}
+
+@export("BrotliEncoderDestroyInstance")
+priv fn destroy(state: u64) { let _ = std.hot.try_box_drop<Stream>(state) }
+
+@export("BrotliEncoderSetParameter")
+priv fn set_parameter(state: u64, parameter: u32, value: u32) -> i32 {
+    to_c(std.hot.try_with_box_mut<Stream, bool>(state, |mut s| { s.set(parameter, value) }))
+}
+
+@export("BrotliEncoderIsFinished")
+priv fn is_finished(state: u64) -> i32 { to_c(std.hot.try_with_box<Stream, bool>(state, |s| { s.is_finished() })) }
+
+@export("BrotliEncoderHasMoreOutput")
+priv fn has_more_output(state: u64) -> i32 { to_c(std.hot.try_with_box<Stream, bool>(state, |s| { s.has_more() })) }
+
+priv fn to_c(answer: Option<bool>) -> i32 { if answer ?? false { 1 } else { 0 } }
+
+@export("BrotliEncoderCompressStream")
+priv fn compress_stream(
+    state: u64, operation: u32, available_in: std.ffi.MutPtr<u64>, next_in: Option<std.ffi.MutPtr<u64>>,
+    available_out: std.ffi.MutPtr<u64>, next_out: Option<std.ffi.MutPtr<u64>>, total_out: Option<std.ffi.MutPtr<u64>>,
+) -> i32 {
+    provide { std.Unsafe, Lend } {
+        let (size, room) = (available_in.read(), available_out.read())
+        // When there is no input or no room, C may give anything as the pointer to it.
+        let from: u64 = if next_in is .Some(p) && size > 0 { p.read() } else { 0 }
+        let to: u64 = if next_out is .Some(p) && room > 0 { p.read() } else { 0 }
+        let input: Option<std.ffi.Ptr<u8>> = if from != 0 { .Some(std.ffi.Ptr.from_raw<u8>(from)) } else { .None }
+        let output: Option<std.ffi.MutPtr<u8>> = if to != 0 { .Some(std.ffi.MutPtr.from_raw<u8>(to)) } else { .None }
+        let (taken, written, total) = (0u64, 0u64, 0u64)
+        let done = Lend.step(
+            state, operation, input, std.ffi.CSize.from_u64(size), output, std.ffi.CSize.from_u64(room),
+            mut taken, mut written, mut total,
+        )
+        if !done { return 0 }
+        available_in.write(size - taken)
+        if next_in is .Some(p) && taken > 0 { p.write(from + taken) }
+        available_out.write(room - written)
+        if next_out is .Some(p) && written > 0 { p.write(to + written) }
+        if total_out is .Some(at) { at.write(total) }
+        1
+    }
+}
+
+@export("BrotliEncoderTakeOutput")
+priv fn take_output(state: u64, size: std.ffi.MutPtr<u64>) -> Option<std.ffi.Ptr<u8>> {
+    provide { std.Unsafe, Lend } {
+        let most = size.read()
+        let .Claimed(claim) = move std.hot.try_box_lease<Stream>(state, KEY) else {
+            size.write(0)
+            return .None
+        }
+        let (lease, s) = move claim
+        let from = s.at
+        let taken = s.take(if most == 0 { std.u64.MAX } else { most })
+        let at = if taken > 0 { Lend.address(s.out.view_of()[from..]) } else { .None }
+        std.hot.box_restore(move lease, move s)
+        size.write(taken)
+        at
+    }
+}

@@ -1,0 +1,5 @@
+/* What libblood_brotli.so exports: only the functions of Google's encode.h, and nothing of Blood. */
+{
+  global: BrotliEncoder*;
+  local: *;
+};
