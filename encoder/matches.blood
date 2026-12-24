@@ -58,7 +58,7 @@ const NEAR_TWO: u64 = 128
 const NEAR_THREE: u64 = 2048
 
 /// For the slowest level: a binary tree of positions for each hash of four bytes, plus the last
-/// position for each two and three bytes.
+/// position for each three bytes.
 pub struct Tree {
     /// Largest distance.
     window: u64
@@ -66,8 +66,7 @@ pub struct Tree {
     depth: u64
     hash_shift: u32
     mask: u64
-    // By the two bytes, and by a hash of three.
-    last2: Vec<u32>
+    // By a hash of the three bytes.
     last3: Vec<u32>
     last4: Vec<u32>
     // Each position's two children: strings that sort before and after it.
@@ -86,7 +85,6 @@ pub fn Tree.new(size: u64, window: u64, depth: u64) -> Tree {
         depth
         hash_shift: 32 - bits.to_u32()
         mask: slots - 1
-        last2: Vec.filled(if size > 0 { 1 << 16 } else { 0 }, 0u32)
         last3: Vec.filled(if size > 0 { 1 << bits } else { 0 }, 0u32)
         last4: Vec.filled(if size > 0 { 1 << bits } else { 0 }, 0u32)
         children: Vec.filled(if size > 0 { 2 * slots } else { 0 }, 0u32)
@@ -96,7 +94,6 @@ pub fn Tree.new(size: u64, window: u64, depth: u64) -> Tree {
 
 /// Follows the data when its first `by` bytes go: a multiple of the size of the window.
 pub fn Tree.shift(mut t: Tree, by: u64) {
-    shift_all(mut t.last2, by.to_u32())
     shift_all(mut t.last3, by.to_u32())
     shift_all(mut t.last4, by.to_u32())
     shift_all(mut t.children, by.to_u32())
@@ -122,10 +119,8 @@ pub fn Tree.find(mut t: Tree, data: [u8], at: u64, end: u64, whole: bool, mut ou
     let best: u64 = 1
     let now = at.to_u32() + 1
     let limit = end - at
-    let slot2 = (word & 0xffff).to_u64()
     let slot3 = hash(word << 8, t.hash_shift)
-    let near = [(t.last2[slot2], NEAR_TWO), (t.last3[slot3], NEAR_THREE)]
-    t.last2[slot2] = now
+    let near = [(last_two(data, at), NEAR_TWO), (t.last3[slot3], NEAR_THREE)]
     t.last3[slot3] = now
     for (seen, most) in near {
         if seen == 0 { continue }
@@ -140,12 +135,32 @@ pub fn Tree.find(mut t: Tree, data: [u8], at: u64, end: u64, whole: bool, mut ou
     t.place(data, at, word, limit, best, whole, mut out)
 }
 
+/// The last position before `at` with the same two bytes, plus one, or 0 if it is not one of the last
+/// [[NEAR_TWO]]. Looking at all of them takes less than a table with room for every two bytes.
+@overflow(wrap)
+fn last_two(data: [u8], at: u64) -> u32 {
+    let first = std.simd.u8x32.splat(data[at])
+    let second = std.simd.u8x32.splat(data[at + 1])
+    let stop = at - std.num.min(at, NEAR_TWO)
+    let end = at
+    while end >= stop + 32 {
+        let from = end - 32
+        let same = (std.simd.u8x32.load(data, from) == first).bitmask() & (std.simd.u8x32.load(data, from + 1) == second).bitmask()
+        if same != 0 { return end.to_u32() - same.leading_zeros() }
+        end = from
+    }
+    while end > stop {
+        if data[end - 1] == data[at] && data[end] == data[at + 1] { return end.to_u32() }
+        end -= 1
+    }
+    0
+}
+
 /// Makes `at` a position that can be found, without looking for matches.
 @overflow(wrap)
 pub fn Tree.skip(mut t: Tree, data: [u8], at: u64, whole: bool) {
     if at + 4 > data.len() || (at + PLACE > data.len() && !whole) { return }
     let word = std.bytes.load_u32_le(data, at)
-    t.last2[(word & 0xffff).to_u64()] = at.to_u32() + 1
     t.last3[hash(word << 8, t.hash_shift)] = at.to_u32() + 1
     let none: Vec<u64> = []
     t.place(data, at, word, 0, std.u64.MAX, whole, mut none)
