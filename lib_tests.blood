@@ -143,7 +143,7 @@ test "what the dictionary has takes a few bytes" {
     for level in 0..12u8 {
         let out = compress_with_dict_options(data, dict, EncodeOptions { level: Level(level) })
         assert out.len() < 20
-        let e = Encoder.with_dict(EncodeOptions { level: Level(level) }, dict)
+        let e = Encoder.with_dict(EncodeOptions { level: Level(level) }, dict.clone())
         let streamed: Vec<u8> = []
         e.push(data, mut streamed)
         e.finish(mut streamed)

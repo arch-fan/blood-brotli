@@ -45,13 +45,14 @@ pub struct EncodeOptions {
 pub fn EncodeOptions.standard() -> EncodeOptions { EncodeOptions {} }
 
 /// Bytes that the decoder also has, for the encoder to copy from: a raw (LZ77) dictionary, as
-/// in RFC 9841 and `brotli -D`. It is indexed once, so one `Dict` serves many streams.
+/// in RFC 9841 and `brotli -D`. It is indexed when it is made, so it is worth keeping one for more than
+/// one input. The `brotli` package of Blood does not decompress with dictionaries.
 pub struct Dict {
     priv shared: brotli_encode.core.Shared
 }
 
 /// A dictionary with a copy of `content`, which can be anything: the best is text like the one
-/// to compress, such as its previous version.
+/// to compress, such as its previous version. Google's `brotli` tool takes up to 50,331,660 bytes.
 pub fn Dict.raw_content(content: [u8]) -> Dict { Dict { shared: brotli_encode.core.Shared.new(content) } }
 
 /// The bytes of the dictionary.
@@ -138,15 +139,12 @@ pub struct Encoder {
 pub fn Encoder.new() -> Encoder { new_encoder(EncodeOptions.standard(), no_dict()) }
 
 /// An encoder with `opts`.
-pub fn Encoder.with_options(opts: EncodeOptions) -> Encoder {
-    new_encoder(opts, no_dict())
-}
+pub fn Encoder.with_options(opts: EncodeOptions) -> Encoder { new_encoder(opts, no_dict()) }
 
-/// An encoder with `opts` that copies from `dict`, which it clones. Decoding takes the same
-/// dictionary.
-pub fn Encoder.with_dict(opts: EncodeOptions, dict: Dict) -> Encoder {
-    new_encoder(opts, dict.clone())
-}
+/// An encoder with `opts` that copies from `dict`, which it keeps. Decoding takes the same dictionary.
+/// To use it for more streams, give each one a `dict.clone()`: it copies the index too, which takes
+/// much less than indexing it again.
+pub fn Encoder.with_dict(opts: EncodeOptions, move dict: Dict) -> Encoder { new_encoder(opts, move dict) }
 
 /// Adds `chunk` to the stream. What it compresses to may come out now or in a later call.
 pub fn Encoder.push(mut e: Encoder, chunk: [u8], mut out: Vec<u8>) { e.stream.push(e.dict.shared, chunk, mut out) }
