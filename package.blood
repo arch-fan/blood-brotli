@@ -1,3 +1,4 @@
+/// A Brotli (RFC 7932) encoder in pure Blood, with the 12 levels of Google's: no FFI and no capabilities.
 Package {
     name: "brotli_encode"
     version: "0.4.0"
