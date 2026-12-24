@@ -9,6 +9,11 @@ export BLOOD_CACHE_DIR="${BLOOD_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/blood
 export XDG_CACHE_HOME="$root/target/blood/cache"
 export BLOOD_CC="$root/tools/blood-cc" BLOOD_LLVM_BIN="$root/tools" BLOOD_MUSL_SYSROOT="$root/target/blood/musl"
 export BLOOD_TOOLCHAIN_AUTO=0
+# Before its first link for a target, zig compiles its own libc and runtime, which takes a minute. A worktree
+# uses those of the main checkout, also in target/: zig locks what it writes there. Its own objects stay here.
+if [ -f "$root/.git" ] && common=$(git -C "$root" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) && [ "${common##*/}" = .git ]; then
+  export ZIG_GLOBAL_CACHE_DIR="${common%/.git}/target/blood/cache/zig" ZIG_LOCAL_CACHE_DIR="$XDG_CACHE_HOME/zig"
+fi
 mkdir -p "$XDG_CACHE_HOME"
 "$root/tools/musl-sysroot" "$BLOOD_MUSL_SYSROOT"
 exec blood "$@"
