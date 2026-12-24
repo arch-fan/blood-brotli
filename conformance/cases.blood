@@ -50,6 +50,12 @@ pub enum Input {
     Corpus(str)
     Repeat { text: str, times: u64 }
     Noise(u64)
+    /// Noise with words of the static dictionary here and there, and then text.
+    NoiseWithWords
+    /// `Noise(len)` and then its first `more` bytes again.
+    NoiseAgain { len: u64, more: u64 }
+    /// Noise with the start of `Noise(3000)` in it, and with a copy from as far back as that one goes, and then text.
+    NoiseWithCopies
     /// `makeInput` of CornerCasesTest.java.
     BitCounts(u64)
     /// Text, noise, repetitions and copies from around the edge of the window, all mixed.
@@ -170,6 +176,17 @@ priv fn memory_case(opts: brotli_encode.EncodeOptions, dict: bool, warm_up: u64,
 priv fn add_edges(mut out: Vec<Case>) {
     for level in 0..12u8 {
         out.push(encode_case("edges", "every length level $level", 1 << 18, Encode { input: .Lengths, opts: .{ level } }))
+        out.push(encode_case("edges", "words in noise level $level", 200_000, Encode { input: .NoiseWithWords, opts: .{ level } }))
+        // Copies that go on at the edge of a chunk of 32 KiB, where the same distance is another place of the dictionary.
+        for len in [1u64 << 15, 1 << 17] {
+            let more = len / 4 + 1
+            out.push(encode_case("edges", "a dictionary of $len and $more bytes of it again level $level", len + more, Encode {
+                input: .NoiseAgain { len, more }, opts: .{ level }, dict: .Some(.Noise(len)),
+            }))
+        }
+        out.push(encode_case("edges", "a dictionary behind a small window level $level", 100_000, Encode {
+            input: .NoiseWithCopies, opts: .{ level, window_log: 10 }, dict: .Some(.Noise(3000)),
+        }))
         // The slowest levels skip the largest data.
         let windows: Vec<u64> = if level < 10 { [10, 13, 16, 17, 18, 21] } else { [10, 13, 16, 17, 18] }
         let lens: Vec<u64> = if level < 10 { [16, 17, 18, 19, 20] } else { [16, 20] }

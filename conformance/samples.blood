@@ -35,7 +35,9 @@ pub fn draw_sample(mut t: std.Tape, size: SampleSize, with_dict: bool) -> Sample
     let len = draw_len(mut t, limit)
     draw_bytes(mut t, len, window_log, dict, mut input)
     let calls = draw_calls(mut t, input.len())
-    Sample { input, dict, opts: .{ level, window_log }, calls }
+    // The right one, or any other.
+    let size_hint = match t.pick(6) { 0 => input.len(), 1 => t.uint_span(1, 300), 2 => t.uint_span(1, 2 * limit), 3 => std.u64.MAX, _ => 0 }
+    Sample { input, dict, opts: .{ level, window_log, size_hint }, calls }
 }
 
 /// `len` bytes of everything that a sample can hold, always the same.

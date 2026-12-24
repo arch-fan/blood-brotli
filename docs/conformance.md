@@ -50,8 +50,8 @@ There are three more checks for each stream:
 
 | Group | What it has |
 | --- | --- |
-| `random` | Random data, dictionaries, levels, windows, `push` sizes and flushes from fixed seeds. The data is a mix of words, noise, runs, tables, pieces of the dictionary and copies from around the edge of the window. Half of the windows are of 10 to 12 bits, to overflow them many times. |
-| `edges` | At every level: the first and last length of each insert and copy code, copies from the last distances in the window and the first ones out of it, sizes around the limits of the header's fields and of blocks, and the farthest distance there is a code for. |
+| `random` | Random data, dictionaries, levels, windows, size hints, `push` sizes and flushes from fixed seeds. The data is a mix of words, noise, runs, tables, pieces of the dictionary and copies from around the edge of the window. Half of the windows are of 10 to 12 bits, to overflow them many times. |
+| `edges` | At every level: the first and last length of each insert and copy code, copies from the last distances in the window and the first ones out of it, sizes around the limits of the header's fields and of blocks, words of the static dictionary in noise, copies that go on past the end of a dictionary, and the farthest distance there is a code for. |
 | `long-streams` | At every level: streams much longer than the window, at once and in pieces. In pieces they must take about the same size. |
 | `memory` | At every level: the memory in use does not grow with the input, once the stream is longer than two windows and a block. glibc is told to return what is freed to the system, because otherwise it keeps some, and how much depends on its version. |
 
@@ -135,6 +135,9 @@ which did not run. `memory` only ran for the one that keeps the data. The last c
 | The header declares the next window. Decoders read the stream | every group | yes |
 | A stream keeps all of its data | `memory` 17 | yes |
 | The index of positions does not move with the data | `random` 12, `long-streams` 36 | yes |
+| Words of the static dictionary in noise are written as copies, level 10. Version 0.1.0 had this one, and `words in noise` is from then | `edges` 1 | yes |
+| Two copies become one where a chunk of 32 KiB ends, and it goes on past the end of the dictionary, levels 10 and 11. In 0.1.0 too | `edges` 4 | **no** |
+| Copies from out of the window go to the recent distances, level 10. In 0.1.0 too | `edges` 1 | **no** |
 
 `check` cannot see errors with a dictionary, because the official package does not read those
 streams. Run the suite after any change to the encoder.

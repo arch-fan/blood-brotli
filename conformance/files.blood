@@ -56,6 +56,30 @@ priv fn load_input(mut lab: Lab, input: Input) -> Vec<u8> needs { std.sys.Fs } f
         }
         .Repeat { text, times } => for _ in 0..times { out.push_bytes(text) }
         .Noise(len) => return std.rand.stream_bytes(len, len)
+        .NoiseAgain { len, more } => {
+            out = std.rand.stream_bytes(len, len)
+            push_copy(mut out, more, len)
+        }
+        .NoiseWithCopies => {
+            // Over a window of 1 KiB, 1008 + 3000 bytes back is the start of the dictionary, and also in what came before.
+            let dict = std.rand.stream_bytes(3000, 3000)
+            out = std.rand.stream_bytes(4, 8000)
+            out.push_bytes(dict.view_of()[..60])
+            out.push_bytes(std.rand.stream_bytes(5, 940))
+            push_copy(mut out, 30, 4008)
+            out.push_bytes(std.rand.stream_bytes(6, 23_738))
+            let rng = std.rand.seeded(3)
+            push_words(mut out, 60_000, mut rng)
+        }
+        .NoiseWithWords => {
+            let rng = std.rand.seeded(3)
+            // Chunks of noise are 32 KiB.
+            for _ in 0..160u64 {
+                push_noise(mut out, 700 + rng.below(300), 256, mut rng)
+                push_words(mut out, 12, mut rng)
+            }
+            push_words(mut out, 60_000, mut rng)
+        }
         .BitCounts(len) => for i in 0..len { out.push(i.popcount().to_u8()) }
         .Quadratic(len) => for i in 0..len { out.push((i * 7 + i * i * 5).to_u8()) }
         .Mixed { len, window_log } => return mixed_bytes(len, window_log)
