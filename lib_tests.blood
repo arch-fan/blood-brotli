@@ -224,3 +224,33 @@ test "words of Brotli's dictionary inside of noise" {
         for level in 0..12u8 { check_decodes(compress_level(data, level)?, data)? }
     }
 }
+
+test "flushes of a few bytes, for much longer than the window" {
+    let data = lines(12_000)
+    for step in [1u64, 3, 4, 5, 17] {
+        for level in 0..12u8 {
+            let e = Encoder.with_options(EncodeOptions { level, window_log: 10 })?
+            let out: Vec<u8> = []
+            let at: u64 = 0
+            while at < data.len() {
+                let end = std.num.min(at + step, data.len())
+                e.push(data.view_of()[at..end], mut out)?
+                e.flush(mut out)?
+                at = end
+            }
+            e.finish(mut out)?
+            check_decodes(out, data)?
+        }
+    }
+    // With a dictionary, which the official decoder does not read.
+    for level in 0..12u8 {
+        let e = Encoder.with_dict(EncodeOptions { level, window_log: 10 }, Dict.raw_content("line has things"))?
+        let out: Vec<u8> = []
+        for i in 0..3000u64 {
+            e.push(data.view_of()[2 * i..2 * i + 2], mut out)?
+            e.flush(mut out)?
+        }
+        e.push(data.view_of()[6000..], mut out)?
+        e.finish(mut out)?
+    }
+}

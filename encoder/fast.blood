@@ -37,6 +37,8 @@ struct Fast {
     /// How many meta-blocks came with these codes for commands and distances, how they are written,
     /// and how many bits that takes. No bits before the first one.
     used: u64
+    /// How many bytes came since `used` last changed.
+    group: u64
     header: Vec<u8>
     bits: u64
     slab: Vec<u32>
@@ -111,8 +113,8 @@ fn fast_codes(commands: [u32], distances: [u32], mut w: brotli_encode.bits.Write
 
 /// With `2^bits` hashes. None for no bits.
 fn Fast.new(bits: u64) -> Fast {
-    if bits == 0 { return Fast { hash_shift: 0, used: 0, header: [], bits: 0, slab: [] } }
-    Fast { hash_shift: 64 - bits, used: 0, header: Vec.filled(FAST_HEADER, 0u8), bits: 0, slab: Vec.filled(FAST_SIZE, 0u32) }
+    if bits == 0 { return Fast { hash_shift: 0, used: 0, group: 0, header: [], bits: 0, slab: [] } }
+    Fast { hash_shift: 64 - bits, used: 0, group: 0, header: Vec.filled(FAST_HEADER, 0u8), bits: 0, slab: Vec.filled(FAST_SIZE, 0u32) }
 }
 
 /// Follows the data when its first `by` bytes go.
@@ -142,15 +144,21 @@ fn Fast.put(mut f: Fast, data: [u8], from: u64, to: u64, reach: u64, last: bool,
         coded += (f.slab[FAST_LITERALS + i] >> 16).to_u64() * counts[i].to_u64()
     }
     let noise = coded * 100 > plain * 98
-    if f.bits == 0 { f.start() } else if f.used % FAST_TURNS == 1 { f.renew() }
-    f.used += 1
+    if f.bits == 0 {
+        f.start()
+    } else if f.group >= 1 << 13 {
+        f.used += 1
+        f.group = 0
+        if f.used % FAST_TURNS == 1 { f.renew() }
+    }
+    f.group += to - from
     f.put_header(mut w)
     let place = w.place
     let before = w.len()
     let distance = recent[0].to_u64()
     if f.hash_shift != 64 - FAST_BITS {
         fast_small(data[0..to], from, reach, f.hash_shift, noise, mut f.slab.view_of_mut(), mut distance, mut place, mut w.buf.view_of_mut(), mut w.out)
-    } else if last || f.used % FAST_TURNS != 1 {
+    } else if last || f.used % FAST_TURNS != 0 {
         fast_plain(data[0..to], from, reach, noise, mut f.slab.view_of_mut(), mut distance, mut place, mut w.buf.view_of_mut(), mut w.out)
     } else {
         fast_counted(data[0..to], from, reach, noise, mut f.slab.view_of_mut(), mut distance, mut place, mut w.buf.view_of_mut(), mut w.out)

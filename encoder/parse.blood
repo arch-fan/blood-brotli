@@ -76,7 +76,11 @@ fn Copies.collect(
     let some: Vec<u64> = []
     let words = Words.new()
     let quick = how.rounds == 1
-    if !quick { tree.catch_up(data, from) }
+    if quick {
+        shelf.catch_up(data, from)
+        // The rest until here are put one by one.
+        shelf.next = std.num.max(shelf.next, std.num.min(to, data.len() - std.num.min(data.len(), 7)))
+    } else { tree.catch_up(data, from) }
     let at = from
     while at < to {
         if (at - from) % CHUNK == 0 { c.before.push((c.list.len() / COPY_BYTES).to_u32()) }

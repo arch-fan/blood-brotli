@@ -9,6 +9,8 @@ struct Shelf {
     tags: Vec<u8>
     positions: Vec<u32>
     near: Vec<u32>
+    /// The first position that is not in the table yet.
+    next: u64
 }
 
 const SHELF_BITS: u64 = 14
@@ -17,18 +19,21 @@ const SHELF_WAYS: u64 = 64
 
 /// For `size` bytes of data. None for no bytes.
 fn Shelf.new(size: u64) -> Shelf {
-    if size == 0 { return Shelf { bits: 0, tags: [], positions: [], near: [] } }
-    let bits = std.num.clamp(64 - (size / SHELF_WAYS).leading_zeros(), 4, SHELF_BITS)
+    if size == 0 { return Shelf { bits: 0, tags: [], positions: [], near: [], next: 1 } }
+    let bits = shelf_bits(size)
     Shelf {
         bits
         tags: Vec.filled(SHELF_WAYS << bits, 0u8)
         positions: Vec.filled(SHELF_WAYS << bits, 0u32)
         near: Vec.filled(3 << SHELF_BITS, 0u32)
+        next: 1
     }
 }
 
 fn Shelf.shift(mut s: Shelf, by: u64) {
     let gone = by.to_u32()
+    // As in [[Quick.shift]].
+    s.next = std.num.max(s.next, by + 1) - by
     for p in mut s.positions { p = if p > gone { p - gone } else { 0 } }
     for p in mut s.near { p = if p > gone { p - gone } else { 0 } }
 }
@@ -42,7 +47,7 @@ fn near_slot(word: u64, bytes: u64) -> u64 { ((bytes - 2) << SHELF_BITS) + (((wo
 @inline(never)
 @overflow(wrap)
 fn Shelf.find(mut s: Shelf, data: [u8], at: u64, end: u64, reach: u64, mut out: Vec<u64>) {
-    if at + 16 > end { return }
+    if at + 16 > end { if at + 16 > data.len() { s.find_last(data, at, end, reach, mut out) } else { s.skip(data, at) }; return }
     let tags = s.tags.view_of_mut()
     let positions = s.positions.view_of_mut()
     let near = s.near.view_of_mut()
@@ -119,3 +124,55 @@ fn Shelf.skip(mut s: Shelf, data: [u8], at: u64) {
     s.tags[row + place] = ((hash >> (56 - s.bits)) & 255).to_u8()
     s.positions[row + place] = at.to_u32()
 }
+
+/// Puts the positions before `at` that were too near the end of the data in the table.
+@overflow(wrap)
+fn Shelf.catch_up(mut s: Shelf, data: [u8], at: u64) {
+    while s.next < at && s.next + 8 <= data.len() {
+        s.skip(data, s.next)
+        s.next += 1
+    }
+}
+
+/// As [[Shelf.find]], with fewer than 16 bytes after `at`. The last ones are left for [[Shelf.catch_up]].
+@inline(never)
+@overflow(wrap)
+fn Shelf.find_last(mut s: Shelf, data: [u8], at: u64, end: u64, reach: u64, mut out: Vec<u64>) {
+    let limit = end - at
+    let whole = at + 8 <= data.len()
+    let best: u64 = 1
+    if limit >= 4 {
+        let word = std.bytes.load_u32_le(data, at).to_u64()
+        for bytes in 2..5u64 {
+            let back = s.near[near_slot(word, bytes)].to_u64()
+            let distance = at - back
+            if distance - 1 >= reach { continue }
+            let len = brotli_encode.matches.common(data, back, at, limit)
+            if len > best {
+                best = len
+                out.push((len << 32) | distance)
+            }
+        }
+    }
+    if whole && limit >= 4 {
+        let hash = mixed(std.bytes.load_u64_le(data, at), SHELF_WIDTH)
+        let row = (hash >> (64 - s.bits)) * SHELF_WAYS
+        let place = s.tags[row].to_u64()
+        let mask = (same_tags(s.tags, row, (hash >> (56 - s.bits)) & 255, SHELF_WAYS) & (0 - 2)).rotate_right(place)
+        while mask != 0 {
+            let k = (mask.trailing_zeros() + place) & (SHELF_WAYS - 1)
+            mask &= mask - 1
+            let back = s.positions[row + k].to_u64()
+            let distance = at - back
+            if distance - 1 >= reach { break }
+            let len = brotli_encode.matches.common(data, back, at, limit)
+            if len > best {
+                best = len
+                out.push((len << 32) | distance)
+            }
+        }
+    }
+    if whole { s.skip(data, at) }
+}
+
+fn shelf_bits(size: u64) -> u64 { std.num.clamp(64 - (size / SHELF_WAYS).leading_zeros(), 4, SHELF_BITS) }

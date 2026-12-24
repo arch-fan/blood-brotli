@@ -97,7 +97,8 @@ pub fn Tree.shift(mut t: Tree, by: u64) {
     shift_all(mut t.last3, by.to_u32())
     shift_all(mut t.last4, by.to_u32())
     shift_all(mut t.children, by.to_u32())
-    t.next -= by
+    // It may be far behind, if all since then was stored. Then none of those left is in the tree.
+    t.next = std.num.max(t.next, by) - by
 }
 
 /// Puts the positions before `at` that were too near the end of the data in the tree.

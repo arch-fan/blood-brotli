@@ -74,7 +74,10 @@ fn most_of(level: u8, window_log: u64, shared: Shared) -> u64 { block_of(level, 
 fn Core.put(mut c: Core, shared: Shared, data: [u8], from: u64, to: u64, last: bool, mut out: Vec<u8>) {
     std.mem.swap(mut c.w.out, mut out)
     c.begin()
-    if from < to {
+    if from < to && to - from <= 4 {
+        // No code makes so few shorter.
+        put_stored(data[from..to], last, mut c.w)
+    } else if from < to {
         if c.how.rounds > 0 { c.put_cheapest(shared, data, from, to, last) } else { c.put_quick(shared, data, from, to, last) }
     } else if last {
         c.w.put(3, 2)
@@ -100,8 +103,8 @@ fn Core.flush(mut c: Core, mut out: Vec<u8>) {
 fn Core.kept(c: Core) -> u64 { c.reach + 16 }
 
 /// Starts again with data that has only the last bytes of what it was given, `lost` bytes later.
-fn Core.renew(mut c: Core, shared: Shared, size: u64, lost: u64) {
-    let fresh = Core.new(shared, c.level.to_u8(), c.window_log, size, most_of(c.level.to_u8(), c.window_log, shared))
+fn Core.renew(mut c: Core, shared: Shared, level: u8, size: u64, lost: u64) {
+    let fresh = Core.new(shared, level, c.window_log, size, std.num.min(most_of(level, c.window_log, shared), size))
     std.mem.swap(mut c.w, mut fresh.w)
     fresh.recent = c.recent
     fresh.begun = c.begun
@@ -359,6 +362,11 @@ struct Stream {
     size: u64
     /// None until there is something to write, to take only the memory that it needs.
     core: Vec<Core>
+    /// How much data the core has room to remember, and how much of the data is gone from `data`.
+    planned: u64
+    gone: u64
+    /// Whether level 0 does as level 1, while all the data comes in little flushed pieces.
+    little: bool
     /// How much data was compressed right where it was, without a copy that later data can use.
     lost: u64
     /// Whether that was the last data, and the core knows nothing of what is in `data`.
@@ -368,28 +376,44 @@ struct Stream {
     from: u64
 }
 
-fn Stream.new(level: u8, window_log: u64, size: u64) -> Stream { Stream { level, window_log, size, core: [], lost: 0, stale: false, data: [], from: 0 } }
+fn Stream.new(level: u8, window_log: u64, size: u64) -> Stream { Stream { level, window_log, size, core: [], planned: 0, gone: 0, little: false, lost: 0, stale: false, data: [], from: 0 } }
 
-/// Makes the core, if there isn't one, and room for the data to come.
-fn Stream.start(mut s: Stream, shared: Shared) {
-    if !s.core.is_empty() && !s.stale { return }
-    let size = if s.size == 0 || s.stale { 1 << s.window_log } else { std.num.max(s.size, s.data.len()) }
-    if s.stale {
-        s.stale = false
-        s.core[0].renew(shared, size, s.lost)
+/// Makes the core, if there isn't one, and room for the data to come. `flushed` is whether it is a flush that needs it.
+fn Stream.start(mut s: Stream, shared: Shared, flushed: bool) {
+    let window: u64 = 1 << s.window_log
+    if !s.core.is_empty() && !s.stale {
+        if s.little && !flushed {
+            s.little = false
+            s.planned = window
+            s.core[0].renew(shared, s.level, window, s.core[0].lost)
+        }
+        // More came than anyone thought: it needs larger tables, or it would find little.
+        let all = s.gone + s.data.len()
+        if s.planned < window && all > 2 * s.planned {
+            s.planned = std.num.min(8 * all, window)
+            if s.core[0].would_grow(s.planned) { s.core[0].renew(shared, s.core[0].level.to_u8(), s.planned, s.core[0].lost) }
+        }
         return
     }
-    let most = most_of(s.level, s.window_log, shared)
-    if s.size > 0 { most = std.num.min(most, size) }
-    s.core.push(Core.new(shared, s.level, s.window_log, size, most))
-    s.reserve(shared, size)
+    if s.stale {
+        s.stale = false
+        s.planned = window
+        s.core[0].renew(shared, s.level, window, s.lost)
+        return
+    }
+    s.planned = if s.size == 0 { window } else if s.size < s.data.len() { std.num.min(8 * s.data.len(), window) } else { s.size }
+    s.little = s.level == 0 && flushed && s.data.len() < TINY && s.planned >= TINY
+    let most = std.num.min(most_of(s.level, s.window_log, shared), s.planned)
+    s.core.push(Core.new(shared, if s.little { 1 } else { s.level }, s.window_log, s.planned, most))
+    s.reserve(shared, if s.size == 0 { std.u64.MAX } else { s.planned })
 }
 
 /// Makes room for `size` bytes of data, or for the most there will be: growing little by little
 /// would copy all the data each time.
 fn Stream.reserve(mut s: Stream, shared: Shared, size: u64) {
     let kept = std.num.min(1 << s.window_log, level_for(s.level, shared).reach + 16)
-    let most = std.num.min(size, kept + kept / 2 + 2 * block_of(s.level, s.window_log, shared))
+    // Level 11 forgets whole windows.
+    let most = std.num.min(size, kept + if s.level > 10 { kept } else { kept / 2 } + 2 * block_of(s.level, s.window_log, shared))
     if most > s.data.len() { s.data.reserve_u8(most - s.data.len()) }
 }
 
@@ -398,7 +422,7 @@ fn Stream.push(mut s: Stream, shared: Shared, chunk: [u8], mut out: Vec<u8>) {
     if s.core.is_empty() && s.data.is_empty() && s.size > 0 {
         if chunk.len() == s.size && chunk.len() >= DIRECT && chunk.len() <= WHOLE && shared.bytes.is_empty() {
             // This is all, as far as anyone knows, so there is no need to keep it.
-            s.start(shared)
+            s.start(shared, false)
             put_all(mut s.core[0], shared, chunk, block, false, mut out)
             // Only the last bytes, for the contexts of the next ones.
             s.lost = chunk.len() - 2
@@ -419,7 +443,7 @@ fn Stream.push(mut s: Stream, shared: Shared, chunk: [u8], mut out: Vec<u8>) {
         }
         s.data.push_bytes(left[0..room])
         left = left[room..]
-        s.start(shared)
+        s.start(shared, false)
         s.core[0].put(shared, s.data, s.from, s.from + block, false, mut out)
         s.from += block
         s.slide()
@@ -436,10 +460,11 @@ fn Stream.slide(mut s: Stream) {
     s.data.copy_within(0, gone, rest)
     s.data.truncate(rest)
     s.from -= gone
+    s.gone += gone
 }
 
 fn Stream.flush(mut s: Stream, shared: Shared, mut out: Vec<u8>) {
-    if s.core.is_empty() || s.from < s.data.len() { s.start(shared) }
+    if s.core.is_empty() || s.from < s.data.len() { s.start(shared, true) }
     if s.from < s.data.len() {
         s.core[0].put(shared, s.data, s.from, s.data.len(), false, mut out)
         s.from = s.data.len()
@@ -452,10 +477,20 @@ fn Stream.finish(mut s: Stream, shared: Shared, mut out: Vec<u8>) {
     if s.core.is_empty() {
         encode(shared, s.data, s.level, s.window_log, mut out)
     } else {
-        if s.from < s.data.len() { s.start(shared) }
+        if s.from < s.data.len() { s.start(shared, true) }
         s.core[0].put(shared, s.data, s.from, s.data.len(), true, mut out)
     }
     s.core = []
     s.data = []
     s.from = 0
+}
+
+/// Whether what it looks up would be larger for `size` bytes of data.
+fn Core.would_grow(c: Core, size: u64) -> bool {
+    let within = std.num.min(size, c.reach)
+    if c.how.rounds > 1 { return 64 - (within + 1).leading_zeros() > 64 - c.tree.mask.leading_zeros() }
+    if c.how.rounds == 1 { return shelf_bits(within) > c.shelf.bits }
+    if !c.plain { return std.num.min(c.greedy.how.bits, std.num.max(64 - within.leading_zeros(), 8)) > 64 - c.greedy.table.hash_shift }
+    if c.level == 0 { return std.num.clamp(64 - size.leading_zeros(), 9, FAST_BITS) > 64 - c.fast.hash_shift }
+    quick_bits(c.quick.how, within) > c.quick.bits
 }
