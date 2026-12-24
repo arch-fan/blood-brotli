@@ -363,9 +363,10 @@ fn best_coding(commands: Vec<Command>) -> Distances {
     best
 }
 
-/// What each symbol costs where, to parse the same data again.
+/// What each symbol costs where, to parse the same data again. `guessed` is whether the commands come
+/// from [[Copies.guess]], which has no use for some symbols that the path has.
 @overflow(wrap)
-fn MetaBlock.costs(m: MetaBlock, data: [u8], from: u64, to: u64) -> Costs {
+fn MetaBlock.costs(m: MetaBlock, data: [u8], from: u64, to: u64, guessed: bool) -> Costs {
     let out = Costs {
         from
         literals: Vec.with_capacity(to - from + 1)
@@ -375,9 +376,15 @@ fn MetaBlock.costs(m: MetaBlock, data: [u8], from: u64, to: u64) -> Costs {
         command_types: []
         distance_types: []
     }
-    for t in 0..m.command_blocks.count { brotli_encode.cost.prices(m.command_counts.view_of()[t * COMMANDS..(t + 1) * COMMANDS], mut out.commands) }
+    for t in 0..m.command_blocks.count {
+        let row = m.command_counts.view_of()[t * COMMANDS..(t + 1) * COMMANDS]
+        if guessed { brotli_encode.cost.guessed_prices(row, 11, 61, mut out.commands) } else { brotli_encode.cost.prices_with_absent(row, mut out.commands) }
+    }
     let size = m.coding.size()
-    for g in m.distance_codes.group { brotli_encode.cost.prices(m.distance_codes.counts.view_of()[g.to_u64() * size..(g.to_u64() + 1) * size], mut out.distances) }
+    for g in m.distance_codes.group {
+        let row = m.distance_codes.counts.view_of()[g.to_u64() * size..(g.to_u64() + 1) * size]
+        if guessed { brotli_encode.cost.guessed_prices(row, 20, 160, mut out.distances) } else { brotli_encode.cost.prices_with_absent(row, mut out.distances) }
+    }
     let literals: Vec<u32> = Vec.with_capacity(m.literal_codes.counts.len())
     for g in 0..m.literal_codes.count { brotli_encode.cost.prices(m.literal_codes.counts.view_of()[g * 256..(g + 1) * 256], mut literals) }
     let literal_cursor = Cursor.new(m.literal_blocks)

@@ -68,28 +68,45 @@ fn put_code(counts: [u32], limit: u64, mut w: brotli_encode.bits.Writer, mut wor
     brotli_encode.prefix.words(lengths[0..size], mut words)
 }
 
-/// Writes the first `all` code lengths, with their runs shortened where that helps.
+/// How to write some code lengths.
+struct Plan {
+    /// Symbols, and << 8 the extra bits of the repeats.
+    symbols: [u16; 704]
+    n: u64
+    code: [u8; 18]
+    bits: u64
+}
+
+/// The shortest way to write the first `all` code lengths, with their runs shortened where that helps.
 @overflow(wrap)
-fn put_lengths(lengths: [u8], all: u64, mut w: brotli_encode.bits.Writer) {
+fn plan_lengths(lengths: [u8], all: u64) -> Plan {
     let size = all
     while lengths[size - 1] == 0 { size -= 1 }
-    // Symbols, and << 8 the extra bits of the repeats.
-    let best = [0u16; 704]
-    let best_len = run_lengths(lengths[0..size], true, mut best)
+    let best = Plan { symbols: [0u16; 704], n: 0, code: [0u8; 18], bits: 0 }
+    best.n = run_lengths(lengths[0..size], true, mut best.symbols)
     let counts = [0u32; 18]
-    for x in best[0..best_len] { counts[(x & 255).to_u64()] += 1 }
-    let best_code = [0u8; 18]
-    let bits = lengths_size(counts, mut best_code)
+    for x in best.symbols[0..best.n] { counts[(x & 255).to_u64()] += 1 }
+    best.bits = lengths_size(counts, mut best.code)
     if counts[16] > 0 {
         // And if the lengths that are not 0 were not repeated.
         for s in 1..17u64 { counts[s] = 0 }
         for len in lengths[0..size] { if len > 0 { counts[len.to_u64()] += 1 } }
         let code = [0u8; 18]
-        if lengths_size(counts, mut code) < bits {
-            best_len = run_lengths(lengths[0..size], false, mut best)
-            best_code = code
+        let bits = lengths_size(counts, mut code)
+        if bits < best.bits {
+            best.n = run_lengths(lengths[0..size], false, mut best.symbols)
+            best.code = code
+            best.bits = bits
         }
     }
+    best
+}
+
+fn put_lengths(lengths: [u8], all: u64, mut w: brotli_encode.bits.Writer) { put_plan(plan_lengths(lengths, all), mut w) }
+
+@overflow(wrap)
+fn put_plan(plan: Plan, mut w: brotli_encode.bits.Writer) {
+    let best_code = plan.code
     let used: u64 = 0
     for len in best_code { if len > 0 { used += 1 } }
     // The reader stops once the code is complete, which one symbol alone never makes it.
@@ -110,7 +127,7 @@ fn put_lengths(lengths: [u8], all: u64, mut w: brotli_encode.bits.Writer) {
     if w.place.full() { w.spill() }
     let place = w.place
     let buf = w.buf.view_of_mut()
-    for x in best[0..best_len] {
+    for x in plan.symbols[0..plan.n] {
         let s = (x & 31).to_u64()
         let word = words[s].to_u64()
         let count = word >> 16
@@ -127,6 +144,92 @@ fn lengths_size(counts: [u32], mut code: [u8]) -> u64 {
     let bits = 2 * counts[16].to_u64() + 3 * counts[17].to_u64() + brotli_encode.prefix.size(counts, code)
     for len in code { bits += LENGTH_SIZES[len.to_u64()].to_u64() }
     bits
+}
+
+/// As [[put_code]], but also tries counts changed a little so that their lengths have longer runs.
+@overflow(wrap)
+fn put_shorter_code(counts: [u32], mut w: brotli_encode.bits.Writer, mut words: [u32]) {
+    let size = counts.len()
+    let lengths = [0u8; 704]
+    let present = brotli_encode.prefix.lengths(counts, 15, mut lengths)
+    if present < 16 {
+        put_code(counts, 15, mut w, mut words)
+        return
+    }
+    let plan = plan_lengths(lengths, size)
+    let bits = plan.bits + brotli_encode.prefix.size(counts, lengths[0..size])
+    let even: Vec<u32> = Vec.with_capacity(size)
+    for c in counts { even.push(c) }
+    smooth(mut even)
+    let others = [0u8; 704]
+    let _ = brotli_encode.prefix.lengths(even, 15, mut others)
+    let other = plan_lengths(others, size)
+    if other.bits + brotli_encode.prefix.size(counts, others[0..size]) < bits {
+        lengths = others
+        plan = other
+    }
+    put_plan(plan, mut w)
+    brotli_encode.prefix.words(lengths[0..size], mut words)
+}
+
+/// Makes counts next to each other that are alike the same (after the Brotli Authors' encoder).
+@overflow(wrap)
+fn smooth(mut counts: Vec<u32>) {
+    let size = counts.len()
+    while size > 0 && counts[size - 1] == 0 { size -= 1 }
+    let nonzeros: u64 = 0
+    let smallest: u32 = 0xffff_ffff
+    for i in 0..size {
+        if counts[i] != 0 {
+            nonzeros += 1
+            smallest = std.num.min(smallest, counts[i])
+        }
+    }
+    if nonzeros < 5 { return }
+    if smallest < 4 && size - nonzeros < 6 {
+        for i in 1..size - 1 { if counts[i - 1] != 0 && counts[i] == 0 && counts[i + 1] != 0 { counts[i] = 1 } }
+    }
+    if nonzeros < 28 { return }
+    let good: Vec<bool> = Vec.filled(size, false)
+    let symbol = counts[0]
+    let run: u64 = 0
+    for i in 0..size + 1 {
+        if i == size || counts[i] != symbol {
+            if (symbol == 0 && run >= 5) || (symbol != 0 && run >= 7) { for k in 0..run { good[i - k - 1] = true } }
+            run = 1
+            if i != size { symbol = counts[i] }
+        } else {
+            run += 1
+        }
+    }
+    let stride: u64 = 0
+    let limit = 256 * (counts[0].to_u64() + counts[1].to_u64() + counts[2].to_u64()) / 3 + 420
+    let sum: u64 = 0
+    for i in 0..size + 1 {
+        if i == size || good[i] || (i != 0 && good[i - 1]) || 256 * counts[i].to_u64() - limit + 1240 >= 2 * 1240 {
+            if stride >= 4 || (stride >= 3 && sum == 0) {
+                let count = (sum + stride / 2) / stride
+                if count == 0 { count = 1 }
+                if sum == 0 { count = 0 }
+                for k in 0..stride { counts[i - k - 1] = count.to_u32() }
+            }
+            stride = 0
+            sum = 0
+            if i + 2 < size {
+                limit = 256 * (counts[i].to_u64() + counts[i + 1].to_u64() + counts[i + 2].to_u64()) / 3 + 420
+            } else if i < size {
+                limit = 256 * counts[i].to_u64()
+            } else {
+                limit = 0
+            }
+        }
+        stride += 1
+        if i != size {
+            sum += counts[i].to_u64()
+            if stride >= 4 { limit = (256 * sum + stride / 2) / stride }
+            if stride == 4 { limit += 120 }
+        }
+    }
 }
 
 /// Code lengths as symbols: 0 to 15, 16 to repeat the last one that wasn't 0 and 17 to repeat
@@ -452,7 +555,7 @@ fn put_codes(counts: Vec<u32>, size: u64, mut w: brotli_encode.bits.Writer) -> V
     let words: Vec<u32> = Vec.filled(counts.len(), 0u32)
     let from: u64 = 0
     while from < counts.len() {
-        put_code(counts.view_of()[from..from + size], 15, mut w, mut words.slice_mut(from, from + size))
+        put_shorter_code(counts.view_of()[from..from + size], mut w, mut words.slice_mut(from, from + size))
         from += size
     }
     words

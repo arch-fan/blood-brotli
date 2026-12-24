@@ -77,11 +77,36 @@ pub fn entropy(counts: [u32]) -> u64 {
 fn price(bits: u64) -> u32 { std.num.clamp(bits >> 8, 256, 14 * 256).to_u32() }
 
 /// Appends what each symbol costs in a code for these counts, in 1/256 of a bit.
+pub fn prices(counts: [u32], mut out: Vec<u32>) { push_prices(counts, 0, mut out) }
+
+/// The same, but the more symbols are not there, the more each of them costs. For literals that is
+/// worse: a few counts say little.
 @overflow(wrap)
-pub fn prices(counts: [u32], mut out: Vec<u32>) {
+pub fn prices_with_absent(counts: [u32], mut out: Vec<u32>) {
+    let absent: u64 = 0
+    for c in counts { if c == 0 { absent += 1 } }
+    push_prices(counts, absent, mut out)
+}
+
+@overflow(wrap)
+fn push_prices(counts: [u32], more: u64, mut out: Vec<u32>) {
     let total: u64 = 0
     for c in counts { total += c.to_u64() }
     let all = log2(total)
-    let absent = price(all + (2 << LOG_BITS))
+    let absent = price(log2(total + more) + (2 << LOG_BITS))
     for c in counts { out.push(if c == 0 { absent } else { price(all - log2(c.to_u64())) }) }
+}
+
+/// As [[prices]], for counts that are only a guess: with a quarter more symbols, that come as often as
+/// 1 / (`first` + the symbol). `scale` is 256 over the sum of all those.
+@overflow(wrap)
+pub fn guessed_prices(counts: [u32], first: u64, scale: u64, mut out: Vec<u32>) {
+    let total: u64 = 0
+    for c in counts { total += c.to_u64() }
+    let more = total / 4 + 8
+    let all = log2(64 * (total + more))
+    for i in 0..counts.len() {
+        let share = 64 * counts[i].to_u64() + more * scale / (4 * (first + i))
+        out.push(price(all - log2(std.num.max(share, 1))))
+    }
 }
