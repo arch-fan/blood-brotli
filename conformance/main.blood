@@ -120,7 +120,7 @@ priv fn share_out(cases: Vec<Case>, jobs: u64) -> Vec<Span> {
     let span = Span { from: 0, to: 0, cost: 0 }
     for i in 0..cases.len() {
         span = Span { from: span.from, to: i + 1, cost: span.cost + cases[i].cost }
-        let last = i + 1 == cases.len() || cases[i].job is .Memory { .. } || cases[i + 1].job is .Memory { .. }
+        let last = i + 1 == cases.len() || cases[i].job is .Memory || cases[i + 1].job is .Memory
         if last || span.cost >= share {
             out.push(span)
             span = Span { from: i + 1, to: i + 1, cost: 0 }
@@ -138,7 +138,7 @@ priv fn run_round(args: Args, cases: Vec<Case>, spans: Vec<Span>, mut verdicts: 
         let cmd = std.sys.command(program)
         cmd.args = args.texts.clone()
         let first = cases[span.from]
-        if first.job is .Memory { .. } {
+        if first.job is .Memory {
             // glibc may hold on to memory that it is given back, more of it as time goes by, which looks
             // like a leak. This way it returns every buffer over 128 KiB to the system.
             cmd = std.sys.command("env")

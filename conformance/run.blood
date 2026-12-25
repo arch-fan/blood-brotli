@@ -222,7 +222,7 @@ priv fn check_memory(opts: brotli_encode.EncodeOptions, dict: bool, warm_up: u64
 priv fn describe(s: Sample) -> str {
     let calls = match s.calls {
         .Whole => "at once"
-        .Push { .. } => "in pieces"
+        .Push => "in pieces"
         .Cuts(cuts) => std.text.join([if c.flush { "${c.size}F" } else { "${c.size}" } for c in cuts], " ")
     }
     "${s.opts}, ${s.input.len()} bytes, dictionary of ${s.dict.len()}, $calls"
