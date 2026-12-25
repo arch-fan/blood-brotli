@@ -78,7 +78,7 @@ version.
 The same encoder is also a library for C, for Linux on x86-64: `lib/libblood_brotli.a`, `lib/libblood_brotli.so` and
 `include/brotli/encode.h`. Each [release](https://github.com/arch-fan/blood-brotli/releases) has them in
 `libblood_brotli-X.Y.Z-linux-x86_64.tar.gz`, from 0.4.0 on, and `mise run capi` builds them in `target/capi`. Those after
-0.4.0 are built on GitHub Actions, which signs from which tag:
+0.4.0 are built on GitHub Actions, which signs from which commit:
 
 ```sh
 gh attestation verify libblood_brotli-X.Y.Z-linux-x86_64.tar.gz --repo arch-fan/blood-brotli
@@ -197,16 +197,15 @@ mise run capi        # the library for C, in target/capi
 mise run capi-test   # its tests, with programs in C
 mise run google      # Google's brotli, to test against, in target/brotli-ref
 mise run agents      # the Blood skill, for coding agents
-cog bump --auto      # a new version
 ```
 
 Run Blood through `tools/blood`, not `blood`: it sets Zig as the C compiler. Blood keeps its cache in
 `~/.cache/blood`, and everything else goes in `target/`.
 
 Commits follow [Conventional Commits](https://www.conventionalcommits.org), and the next version comes
-from them. `cog bump --auto` writes it in `package.blood`, tags it and pushes both. Blood needs no more than the tag to
-install it. The tag also starts GitHub Actions, which runs the tests and, if they pass, makes the release, with the library
-for C, which it builds. Nothing else runs the tests there, not even a push.
+from them. `gh workflow run release.yml` releases it on GitHub Actions, which runs the tests, builds the library for C and,
+if all of that passes, writes the version in `package.blood`, tags it and makes the release. Blood needs no more than the
+tag to install it. Nothing else runs the tests there, not even a push.
 
 ## License
 
