@@ -174,8 +174,8 @@ Without `bb.binast`, which is 12 of those 15 MB:
 Each encoder is a process of its own that reads a file, whose size it knows, and writes another one. They
 take turns on the same core, which is reserved: no other program runs there. The time is that of the processor
 for all the files: for each one, the least of three runs or more, without what an empty file takes. The memory is
-the most that the process had for any of them. `mise run compare` measures all of it again, and each release does it
-for these tables. Reserving the core needs Linux and root, so `sudo` asks for the password.
+the most that the process had for any of them. `mise run compare` measures all of it again, and
+`mise run readme-tables` writes these tables. Reserving the core needs Linux and root, so `sudo` asks for the password.
 
 Small inputs, where starting is most of the work, are the exception: Google's encoder can be faster with a few
 KB or less at levels 0 and 1, and with up to about 16 KB at level 10, and takes up to 0.2 MB less memory at
@@ -197,16 +197,16 @@ mise run capi        # the library for C, in target/capi
 mise run capi-test   # its tests, with programs in C
 mise run google      # Google's brotli, to test against, in target/brotli-ref
 mise run agents      # the Blood skill, for coding agents
-mise run bump --auto # a new version
+cog bump --auto      # a new version
 ```
 
 Run Blood through `tools/blood`, not `blood`: it sets Zig as the C compiler. Blood keeps its cache in
 `~/.cache/blood`, and everything else goes in `target/`.
 
 Commits follow [Conventional Commits](https://www.conventionalcommits.org), and the next version comes
-from them. `mise run bump --auto` runs the tests of `main` on GitHub Actions and, if they pass, writes it
-in `package.blood`, tags it, pushes both and writes the release on GitHub, with the library for C, which it builds
-here. Blood needs no more than the tag to install it. Nothing else runs the tests there, not even a push.
+from them. `cog bump --auto` writes it in `package.blood`, tags it and pushes both. Blood needs no more than the tag to
+install it. The tag also starts GitHub Actions, which runs the tests and, if they pass, makes the release, with the library
+for C, which it builds. Nothing else runs the tests there, not even a push.
 
 ## License
 
