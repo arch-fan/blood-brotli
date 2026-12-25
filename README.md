@@ -195,8 +195,8 @@ mise run agents      # the Blood skill, for coding agents
 mise run bump --auto # a new version
 ```
 
-Run Blood through `tools/blood`, not `blood`: it sets Zig as the C compiler and keeps
-the caches in `target/`.
+Run Blood through `tools/blood`, not `blood`: it sets Zig as the C compiler. Blood keeps its cache in
+`~/.cache/blood`, and everything else goes in `target/`.
 
 Commits follow [Conventional Commits](https://www.conventionalcommits.org), and the next version comes
 from them. `mise run bump --auto` runs the tests of `main` on GitHub Actions and, if they pass, writes it

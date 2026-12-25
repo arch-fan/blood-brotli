@@ -1,7 +1,7 @@
-# Builds, Blood's caches (tools/blood) and Google's brotli (mise run google).
+# Builds, zig's cache (tools/blood) and Google's brotli (mise run google).
 /target/
 
-# What `blood pkg lock` unpacks.
+# Where Blood unpacked packages before 0.0.23. It can be deleted.
 /.blood/
 
 # What apm fetches and writes for agents to read, from apm.yml and apm.lock.yaml.

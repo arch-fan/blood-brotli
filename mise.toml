@@ -8,7 +8,7 @@ lockfile = true
 
 [tools]
 # The Blood compiler and its standard library. Run it through tools/blood.
-"github:anomalyco/blood" = "0.0.22"
+"github:anomalyco/blood" = "0.0.23"
 # `zig cc` is the clang that Blood compiles and links with (tools/blood-cc). It also
 # builds Google's brotli (mise run google).
 zig = "0.17.1"
