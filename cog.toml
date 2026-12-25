@@ -1,6 +1,6 @@
 # Releases (cocogitto), through `mise run bump --auto`: the next version comes from the
 # conventional commits since the last tag. Blood has no package registry: whoever installs this
-# names a tag, so pushing vX.Y.Z publishes it. tools/bump then writes the GitHub release.
+# names a tag, so pushing vX.Y.Z publishes it. GitHub Actions then makes the release.
 tag_prefix = "v"
 branch_whitelist = ["main"]
 ignore_merge_commits = true
