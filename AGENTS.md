@@ -27,10 +27,10 @@ this repository.
 
 ## Rules
 
-- Use `tools/blood` instead of `blood`, always. It sets Zig as the C compiler and keeps
-  the caches in `target/`.
+- Use `tools/blood` instead of `blood`, always. It sets Zig as the C compiler. Blood's cache goes in
+  `~/.cache/blood`, because Blood refuses one inside a checkout, and the rest in `target/`.
 - The library is pure Blood: no FFI, no C and no capabilities (`caps: []`).
-- `pub` is only for `lib.blood`. In `encoder/`, everything is `priv` but for what Blood 0.0.22 does not let
+- `pub` is only for `lib.blood`. In `encoder/`, everything is `priv` but for what Blood 0.0.23 does not let
   other files use then: methods, their types, and what another namespace needs. Those go without a mark.
 - FFI is only for `capi/`, a package apart that turns pointers and sizes into calls to `lib.blood`. Its functions
   do what those of Google's `brotli/encode.h` do: `capi/test.c` has to pass with Google's encoder too.

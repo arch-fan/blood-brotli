@@ -3,9 +3,10 @@
 # compresses with it. A tag is all it takes to publish, so this has to work before there is one.
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
-app=$(mktemp -d)
-trap 'rm -rf "$app"' EXIT
-cd "$app"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+mkdir "$tmp/app"
+cd "$tmp/app"
 
 cat >package.blood <<'EOF'
 Package {
@@ -23,6 +24,6 @@ pub fn main() -> u8 {
 }
 EOF
 "$root/tools/blood" pkg add "file://$root" --rev="$(git -C "$root" rev-parse HEAD)" --name=brotli_encode
-# With a store of its own: the one of tools/blood belongs to this repository.
-"$root/tools/blood" --db "$app/.store" run app.main
+# With a store that goes away too: Blood keeps the others for good, and refuses one inside the project.
+"$root/tools/blood" --db "$tmp/store" run app.main
 echo "ok: installed and compressed"

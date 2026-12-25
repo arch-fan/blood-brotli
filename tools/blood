@@ -1,11 +1,14 @@
 #!/bin/sh
-# blood with everything it writes kept under target/, and zig as its C compiler, so that
-# neither the home folder nor the system is touched. Use it instead of `blood`.
+# blood with zig as its C compiler, so that nothing comes from the system. Use it instead of `blood`.
+# Blood refuses to keep its cache inside a checkout, so that goes where Blood wants it: `~/.cache/blood`, or
+# BLOOD_CACHE_DIR. The rest is kept under target/.
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
-export XDG_CACHE_HOME="$root/target/blood/cache" BLOOD_DB="$root/target/blood/store"
+export BLOOD_CACHE_DIR="${BLOOD_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/blood}"
+# For zig, which has its cache here.
+export XDG_CACHE_HOME="$root/target/blood/cache"
 export BLOOD_CC="$root/tools/blood-cc" BLOOD_LLVM_BIN="$root/tools" BLOOD_MUSL_SYSROOT="$root/target/blood/musl"
 export BLOOD_TOOLCHAIN_AUTO=0
-mkdir -p "$XDG_CACHE_HOME" "$(dirname "$BLOOD_DB")"
+mkdir -p "$XDG_CACHE_HOME"
 "$root/tools/musl-sysroot" "$BLOOD_MUSL_SYSROOT"
 exec blood "$@"
