@@ -14,7 +14,7 @@ lockfile = true
 zig = "0.17.1"
 # Installs the skills that agents use here (apm.yml, mise run agents).
 apm = "0.40.1"
-# Releases, with `cog bump --auto`: the next version, from the conventional commits, and its tag (cog.toml).
+# Releases: the next version, from the conventional commits, and its tag (cog.toml).
 cocogitto = "7.0.0"
 # GitHub's API, for the releases too.
 gh = "2.108.0"

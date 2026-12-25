@@ -1,5 +1,5 @@
-# The tests of a release: release.yml runs them when it gets the tag, and `gh workflow run tests.yml` at any time. No other
-# push and no pull request does. Everything they need comes from mise.toml, as on a developer's machine.
+# The tests of a release: release.yml runs them before it makes the tag, and `gh workflow run tests.yml` at any time. No push
+# and no pull request does. Everything they need comes from mise.toml, as on a developer's machine.
 name: Tests
 
 on:

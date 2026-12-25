@@ -21,10 +21,10 @@ this repository.
   the command line tool in `target/brotli-ref`.
 - `mise run install-check`: installs the last commit from Git in an empty project, and compresses
   with it.
-- `cog bump --auto`: tags the next version and pushes it. The tag publishes it, and Blood's lock files keep it for good,
-  so run it only when you are asked for a release, with `main` up to date and its tests passing. GitHub Actions makes the
-  release when it gets the tag, if the tests pass there too (`release.yml`), with the library for C, which it builds,
-  tests and signs (`tools/capi-package`). It runs the tests for nothing else, but `gh workflow run tests.yml` starts them.
+- `gh workflow run release.yml`: releases the next version of `main`, all of it on GitHub Actions: the tests, the library
+  for C (`tools/capi-package`), the tag and the release. `-f bump=patch` makes a version that the commits don't ask for.
+  The tag publishes it, and Blood's lock files keep it for good, so run it only when you are asked for a release, and never
+  push a tag by hand. Actions runs the tests for nothing else, but `gh workflow run tests.yml` starts them.
 
 ## Rules
 
