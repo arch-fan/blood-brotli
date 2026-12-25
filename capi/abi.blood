@@ -87,14 +87,14 @@ priv fn destroy(state: u64) { let _ = std.hot.try_box_drop<Stream>(state) }
 
 @export("BrotliEncoderSetParameter")
 priv fn set_parameter(state: u64, parameter: u32, value: u32) -> i32 {
-    to_c(std.hot.try_with_box_mut<Stream, bool>(state, |mut s| { s.set(parameter, value) }))
+    to_c(std.hot.try_with_box_mut<Stream, bool>(state, { mut s => s.set(parameter, value) }))
 }
 
 @export("BrotliEncoderIsFinished")
-priv fn is_finished(state: u64) -> i32 { to_c(std.hot.try_with_box<Stream, bool>(state, |s| { s.is_finished() })) }
+priv fn is_finished(state: u64) -> i32 { to_c(std.hot.try_with_box<Stream, bool>(state, { s => s.is_finished() })) }
 
 @export("BrotliEncoderHasMoreOutput")
-priv fn has_more_output(state: u64) -> i32 { to_c(std.hot.try_with_box<Stream, bool>(state, |s| { s.has_more() })) }
+priv fn has_more_output(state: u64) -> i32 { to_c(std.hot.try_with_box<Stream, bool>(state, { s => s.has_more() })) }
 
 priv fn to_c(answer: Option<bool>) -> i32 { if answer ?? false { 1 } else { 0 } }
 
