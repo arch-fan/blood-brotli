@@ -1,8 +1,10 @@
-# The tests of a release. `mise run bump` starts them and only releases if they pass: no push or
-# pull request does. Everything they need comes from mise.toml, as on a developer's machine.
+# The tests of a release. `mise run bump` starts them before it makes the tag, and release.yml after it: no other push
+# and no pull request does. Everything they need comes from mise.toml, as on a developer's machine.
 name: Tests
 
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read

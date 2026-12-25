@@ -77,7 +77,12 @@ version.
 
 The same encoder is also a library for C, for Linux on x86-64: `lib/libblood_brotli.a`, `lib/libblood_brotli.so` and
 `include/brotli/encode.h`. Each [release](https://github.com/arch-fan/blood-brotli/releases) has them in
-`libblood_brotli-X.Y.Z-linux-x86_64.tar.gz`, from 0.4.0 on, and `mise run capi` builds them in `target/capi`.
+`libblood_brotli-X.Y.Z-linux-x86_64.tar.gz`, from 0.4.0 on, and `mise run capi` builds them in `target/capi`. Those after
+0.4.0 are built on GitHub Actions, which signs from which tag:
+
+```sh
+gh attestation verify libblood_brotli-X.Y.Z-linux-x86_64.tar.gz --repo arch-fan/blood-brotli
+```
 
 The functions are those of Google's `libbrotlienc`, with the same names and types, so a program that uses that one can
 change to this one without changes in its code, but for what is missing here:

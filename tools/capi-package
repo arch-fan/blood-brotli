@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds the library for C, tests it and packs it for a release (tools/bump):
+# Builds the library for C, tests it and packs it for a release, on GitHub Actions (.github/workflows/release.yml):
 #   capi-package VERSION   writes target/capi/libblood_brotli-VERSION-linux-x86_64.tar.gz, and its .sha256
 set -eu
 cd "$(dirname "$0")/.."
@@ -20,6 +20,8 @@ cp LICENSE LICENSE.brotli "$dir"
 blood=$(dirname "$(readlink -f "$(command -v blood)")") zig=$(dirname "$(readlink -f "$(command -v zig)")")
 cp "$blood/LICENSE" "$dir/licenses/LICENSE.blood"
 cp "$blood/THIRD-PARTY-NOTICES.md" "$dir/licenses/THIRD-PARTY-NOTICES.blood.md"
+# Those notices name it.
+cp "$blood/UNICODE-LICENSE.txt" "$dir/licenses"
 cp "$zig/LICENSE" "$dir/licenses/LICENSE.zig"
 
 # The same files make the same package.
