@@ -14,7 +14,7 @@ lockfile = true
 zig = "0.17.1"
 # Installs the skills that agents use here (apm.yml, mise run agents).
 apm = "0.40.1"
-# Releases: the next version, from the conventional commits, and its tag (cog.toml).
+# Releases, with `cog bump --auto`: the next version, from the conventional commits, and its tag (cog.toml).
 cocogitto = "7.0.0"
 # GitHub's API, for the releases too.
 gh = "2.108.0"
@@ -70,6 +70,7 @@ run = "tools/capi-test"
 description = "Install the last commit from Git in an empty project and compress with it"
 run = "tools/install-check"
 
-[tasks.bump]
-description = "Release: test main on GitHub Actions, then tag the next version and push it (mise run bump --auto; or --minor, --patch, --version X.Y.Z)"
-run = "tools/bump"
+[tasks.readme-tables]
+description = "Measure the tables of the README again, against Google's encoder: some five minutes, on a reserved core"
+depends = ["fetch", "google"]
+run = "tools/readme-tables"

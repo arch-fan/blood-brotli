@@ -1,4 +1,4 @@
-# Makes the release of a tag, which `mise run bump` pushes: its notes, from the commits, and the library for C. GitHub signs
+# Makes the release of a tag, which `cog bump --auto` pushes: its notes, from the commits, and the library for C. GitHub signs
 # from which tag and which workflow that comes, and `gh attestation verify` checks it.
 name: Release
 

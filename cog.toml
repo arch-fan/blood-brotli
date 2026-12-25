@@ -1,4 +1,4 @@
-# Releases (cocogitto), through `mise run bump --auto`: the next version comes from the
+# Releases (cocogitto), with `cog bump --auto`: the next version comes from the
 # conventional commits since the last tag. Blood has no package registry: whoever installs this
 # names a tag, so pushing vX.Y.Z publishes it. GitHub Actions then makes the release.
 tag_prefix = "v"
@@ -10,10 +10,9 @@ disable_changelog = true
 # Blood shows and locks the version in package.blood, not the one in the tag.
 pre_bump_hooks = [
   "perl -pi -e 's/^    version: \".*\"/    version: \"{{version}}\"/' package.blood",
-  # What tools/bump measured. Here because cog refuses to start with changes that are not in a commit.
-  "tools/readme-tables write {{version}}",
 ]
-post_bump_hooks = ["git push --quiet --atomic origin main {{version_tag}}"]
+# With the GitHub account that `gh` has, so no token has to be kept anywhere else.
+post_bump_hooks = ["git -c credential.helper='!gh auth git-credential' push --quiet --atomic origin main {{version_tag}}"]
 
 [commit_types]
 # Smaller or faster output is a reason to release.

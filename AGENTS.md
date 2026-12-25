@@ -9,9 +9,9 @@ this repository.
 - `mise run test`: only the tests.
 - `mise run conformance`: Google's test suite and thousands of generated cases
   (`docs/conformance.md`). Run it after any change to the encoder.
-- `mise run compare`: size, time and memory per level against Google's encoder. `mise run bump` measures it
-  too, for the tables of the README (`tools/readme-tables`): do not edit them. Both reserve a core while they measure
-  (`tools/reserve-core`), and `sudo` asks for the password: without it, `bump` stops and releases nothing.
+- `mise run compare`: size, time and memory per level against Google's encoder. `mise run readme-tables` measures it
+  too, and writes the tables of the README: do not edit them, and run it only when you are asked. Both reserve a core while
+  they measure (`tools/reserve-core`), and `sudo` asks for the password: without it, `readme-tables` writes nothing.
   Do not compile anything else meanwhile: the heat slows down all the cores.
 - `mise run capi`: the library for C, in `target/capi`. `mise run capi-test` builds it and tests it with programs in
   C. Run it after any change to `capi/`, to the encoder or to `tools/blood-cc`.
@@ -21,10 +21,10 @@ this repository.
   the command line tool in `target/brotli-ref`.
 - `mise run install-check`: installs the last commit from Git in an empty project, and compresses
   with it.
-- `mise run bump --auto`: releases the next version, if its tests pass on GitHub Actions, which only
-  runs them for this. Its tag publishes it, and Blood's lock files keep it for good, so run it only
-  when you are asked for a release. GitHub Actions makes the release when it gets
-  the tag (`release.yml`), with the library for C, which it builds, tests and signs (`tools/capi-package`).
+- `cog bump --auto`: tags the next version and pushes it. The tag publishes it, and Blood's lock files keep it for good,
+  so run it only when you are asked for a release, with `main` up to date and its tests passing. GitHub Actions makes the
+  release when it gets the tag, if the tests pass there too (`release.yml`), with the library for C, which it builds,
+  tests and signs (`tools/capi-package`). It runs the tests for nothing else, but `gh workflow run tests.yml` starts them.
 
 ## Rules
 
