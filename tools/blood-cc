@@ -16,6 +16,7 @@ for arg do
   esac
   set -- "$@" "$arg"
 done
-# What Blood has no option for when it links a shared library (tools/capi).
+# What Blood has no option for when it links a shared library (tools/capi): several arguments, so without quotes.
+# shellcheck disable=SC2086
 case " $* " in *" -shared "*) set -- "$@" ${BLOOD_CC_SHARED-} ;; esac
 exec zig cc "$@"

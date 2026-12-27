@@ -6,7 +6,7 @@ this repository.
 ## Commands
 
 - `mise run check`: types, lints and tests. Run it before every commit.
-- `mise run test`: only the tests.
+- `mise run test`: only the tests. `mise run lint`: only the lints.
 - `mise run conformance`: Google's test suite and thousands of generated cases
   (`docs/conformance.md`). Run it after any change to the encoder.
 - `mise run compare`: size, time and memory per level against Google's encoder. `mise run readme-tables` measures it
@@ -24,7 +24,7 @@ this repository.
 - `gh workflow run release.yml`: releases the next version of `main`, all of it on GitHub Actions: the tests, the library
   for C (`tools/capi-package`), the tag and the release. `-f bump=patch` makes a version that the commits don't ask for.
   The tag publishes it, and Blood's lock files keep it for good, so run it only when you are asked for a release, and never
-  push a tag by hand. Actions runs the tests for nothing else, but `gh workflow run tests.yml` starts them.
+  push a tag by hand. Actions also runs the tests, the conformance suite included, on each pull request and on `main`.
 
 ## Rules
 
@@ -40,4 +40,8 @@ this repository.
 - Blood reads every folder here except those that start with a dot, `target/` included, and
   refuses symbolic links. If a tool downloads `.blood` files, exclude their folder from the
   batches in `package.blood`.
-- Conventional commits. `feat` makes a minor version, and `fix` and `perf` a patch (`cog.toml`).
+- The lints always end without a finding: no errors, no warnings and no advice, whoever left them there. `tools/lint` fails
+  with any. Fix the code: do not turn a rule off, or leave a file out, unless you are told to.
+- No dead code either, nor what only the tests use. `tools/lint` looks for it everywhere but in `capi/` and `lib.blood`: what
+  uses them is not here.
+- Conventional commits, which Actions checks. `feat` makes a minor version, and `fix` and `perf` a patch (`cog.toml`).

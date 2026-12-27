@@ -1,0 +1,15 @@
+# Pull requests with the new versions of the actions, which the workflows name by commit. Those that are a week old, because
+# a bad one is usually found by then. Dependabot doesn't know mise.toml: its versions are changed by hand.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: build

@@ -191,6 +191,7 @@ and apm.
 mise trust && mise install
 mise run check       # types, lints and tests
 mise run test        # only the tests
+mise run lint        # only the lints
 mise run conformance # Google's test suite and many cases more: docs/conformance.md
 mise run compare     # size, time and memory per level against Google's encoder
 mise run capi        # the library for C, in target/capi
@@ -205,7 +206,7 @@ Run Blood through `tools/blood`, not `blood`: it sets Zig as the C compiler. Blo
 Commits follow [Conventional Commits](https://www.conventionalcommits.org), and the next version comes
 from them. `gh workflow run release.yml` releases it on GitHub Actions, which runs the tests, builds the library for C and,
 if all of that passes, writes the version in `package.blood`, tags it and makes the release. Blood needs no more than the
-tag to install it. Nothing else runs the tests there, not even a push.
+tag to install it. The tests also run there on each pull request and on `main`.
 
 ## License
 
