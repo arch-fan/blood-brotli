@@ -19,10 +19,10 @@ pub fn run_case(mut lab: Lab, c: Case) needs { std.sys.Fs, std.sys.Process } fai
             // Seeds of different sizes give unrelated samples.
             let t = std.tape.fresh(seed * 4 + match size { .Tiny => 0, .Small => 1, .Medium => 2, .Large => 3 })
             let s = draw_sample(mut t, size, true)
-            let e = encode(s.input, s.dict, s.opts, s.calls)
-            check_encoded(lab, e, s.input, s.dict, s.opts.window_log) catch { Failed { why } => fail Failed { why: "$why; ${describe(s)}" } }
+            let e = encode(s.input, s.dict, s.options, s.calls)
+            check_encoded(lab, e, s.input, s.dict, s.options.window_log) catch { Failed { why } => fail Failed { why: "$why; ${describe(s)}" } }
         }
-        .Memory { opts, dict, warm_up, more } => check_memory(opts, dict, warm_up, more)?
+        .Memory { options, dict, warm_up, more } => check_memory(options, dict, warm_up, more)?
         .Testdata { stream, want } => check_decoders(lab, read_file("tests/testdata/$stream")?, .Some(read_file("tests/testdata/$want")?))?
         .Synth(synth) => check_decoders(lab, synth.stream, synth.want)?
         .Bundle { zip, index, fuzz } => {
@@ -48,18 +48,18 @@ pub fn run_case(mut lab: Lab, c: Case) needs { std.sys.Fs, std.sys.Process } fai
 priv fn run_encode(mut lab: Lab, work: Encode) needs { std.sys.Fs, std.sys.Process } fails { Failed } {
     let input = load_input(mut lab, work.input)?
     let dict: Vec<u8> = if work.dict is .Some(source) { load_input(mut lab, source)? } else { [] }
-    let e = encode(input, dict, work.opts, work.calls)
+    let e = encode(input, dict, work.options, work.calls)
     let size = e.stream.len()
     match work.size {
         .Any => {}
         .Exactly(n) => if size != n { fail Failed { why: "$size bytes, and must be $n" } }
         .AtMost(n) => if size > n { fail Failed { why: "$size bytes, and must be $n at most" } }
         .LikeWhole => {
-            let whole = encode(input, dict, work.opts, .Whole).stream.len()
+            let whole = encode(input, dict, work.options, .Whole).stream.len()
             if size > whole + whole / 15 + 100 { fail Failed { why: "$size bytes, and $whole at once" } }
         }
     }
-    check_encoded(lab, e, input, dict, work.opts.window_log)?
+    check_encoded(lab, e, input, dict, work.options.window_log)?
 }
 
 /// What an encoder wrote, and where it was after each flush.
@@ -70,17 +70,17 @@ pub struct Encoded { pub stream: Vec<u8>, pub flushes: Vec<Flushed> }
 pub struct Flushed { pub written: u64, pub read: u64 }
 
 /// Compresses `input` with the calls of `calls`.
-priv fn encode(input: [u8], dict: [u8], opts: brotli_encode.EncodeOptions, calls: Calls) -> Encoded {
+priv fn encode(input: [u8], dict: [u8], options: brotli_encode.EncodeOptions, calls: Calls) -> Encoded {
     let stream: Vec<u8> = []
     let flushes: Vec<Flushed> = []
     let d = brotli_encode.Dict.raw_content(dict)
     // Emptied before each call, as the caller may do.
     let piece: Vec<u8> = []
     if calls is .Whole {
-        stream = if dict.len() == 0 { brotli_encode.compress_with_options(input, opts) } else { brotli_encode.compress_with_dict_options(input, d, opts) }
+        stream = if dict.len() == 0 { brotli_encode.compress_with_options(input, options) } else { brotli_encode.compress_with_dict_options(input, d, options) }
         return Encoded { stream, flushes }
     }
-    let e = if dict.len() == 0 { brotli_encode.Encoder.with_options(opts) } else { brotli_encode.Encoder.with_dict(opts, d) }
+    let e = if dict.len() == 0 { brotli_encode.Encoder.with_options(options) } else { brotli_encode.Encoder.with_dict(options, d) }
     let at: u64 = 0
     let i: u64 = 0
     loop {
@@ -191,12 +191,12 @@ priv fn declared_window(stream: [u8]) -> u64 {
 }
 
 /// Checks that an encoder that takes `more` bytes after `warm_up` does not hold on to more memory.
-priv fn check_memory(opts: brotli_encode.EncodeOptions, dict: bool, warm_up: u64, more: u64) fails { Failed } {
+priv fn check_memory(options: brotli_encode.EncodeOptions, dict: bool, warm_up: u64, more: u64) fails { Failed } {
     // The same data again and again, longer than the window for the encoder not to notice. New data
     // may need larger buffers at any time, and here only what the encoder keeps makes it grow.
-    let piece = mixed_bytes(((1 << opts.window_log >> 20) + 1) << 20, opts.window_log)
+    let piece = mixed_bytes(((1 << options.window_log >> 20) + 1) << 20, options.window_log)
     let d = if dict { brotli_encode.Dict.raw_content(piece[..100000]) } else { brotli_encode.Dict.raw_content([]) }
-    let e = brotli_encode.Encoder.with_dict(opts, d)
+    let e = brotli_encode.Encoder.with_dict(options, d)
     let out: Vec<u8> = []
     let total: u64 = 0
     let (before, after) = (0u64, 0u64)
@@ -225,5 +225,5 @@ priv fn describe(s: Sample) -> str {
         .Push => "in pieces"
         .Cuts(cuts) => std.text.join([if c.flush { "${c.size}F" } else { "${c.size}" } for c in cuts], " ")
     }
-    "${s.opts}, ${s.input.len()} bytes, dictionary of ${s.dict.len()}, $calls"
+    "${s.options}, ${s.input.len()} bytes, dictionary of ${s.dict.len()}, $calls"
 }

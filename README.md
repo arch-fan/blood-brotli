@@ -64,7 +64,7 @@ e.push("world", mut out)
 e.finish(mut out)
 ```
 
-With a dictionary, `Encoder.with_dict(opts, dict)` keeps it. To use the same one for more streams, give
+With a dictionary, `Encoder.with_dict(options, dict)` keeps it. To use the same one for more streams, give
 each one a `dict.clone()`, which takes much less than making it again.
 
 The names and shapes are those of `std.compress.gzip` and `std.compress.zstd`. Those two take levels and

@@ -6,7 +6,7 @@ pub struct Sample {
     pub input: Vec<u8>
     /// Empty for none.
     pub dict: Vec<u8>
-    pub opts: brotli_encode.EncodeOptions
+    pub options: brotli_encode.EncodeOptions
     pub calls: Calls
 }
 
@@ -37,7 +37,7 @@ pub fn draw_sample(mut t: std.Tape, size: SampleSize, with_dict: bool) -> Sample
     let calls = draw_calls(mut t, input.len())
     // The right one, or any other.
     let size_hint = match t.pick(6) { 0 => input.len(), 1 => t.uint_span(1, 300), 2 => t.uint_span(1, 2 * limit), 3 => std.u64.MAX, _ => 0 }
-    Sample { input, dict, opts: .{ level: brotli_encode.Level(level), window_log: brotli_encode.WindowLog(window_log), size_hint }, calls }
+    Sample { input, dict, options: .{ level: brotli_encode.Level(level), window_log: brotli_encode.WindowLog(window_log), size_hint }, calls }
 }
 
 /// `len` bytes of everything that a sample can hold, always the same.
