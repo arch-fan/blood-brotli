@@ -1,13 +1,21 @@
-# The tests of a release: release.yml runs them before it makes the tag, and `gh workflow run tests.yml` at any time. No push
-# and no pull request does. Everything they need comes from mise.toml, as on a developer's machine.
+# The tests of each pull request and of what gets to main. release.yml runs them too, before it makes the tag, and
+# `gh workflow run tests.yml` at any time. Everything they need comes from mise.toml, as on a developer's machine.
 name: Tests
 
 on:
+  pull_request:
+  push:
+    branches: [main]
   workflow_dispatch:
   workflow_call:
 
 permissions:
   contents: read
+
+# A push to a pull request stops the tests of the one before. Nothing stops the others.
+concurrency:
+  group: tests-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 jobs:
   check:
@@ -16,10 +24,14 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # cog reads all the commits.
+          fetch-depth: 0
           persist-credentials: false
       - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
         with:
           version: 2026.11.6
+      # The next version comes from the commits, so all of them have to be conventional.
+      - run: mise x -- cog check
       - run: mise run check
       - run: mise run install-check
       - run: mise run capi-test

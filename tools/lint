@@ -1,0 +1,21 @@
+#!/bin/sh
+# All the lints, and any finding is a failure. For Blood, advice is not one, so this looks at what it says.
+set -eu
+cd "$(dirname "$0")/.."
+status=0
+
+# Runs blood with the other arguments, whose last line has to be the first one.
+clean() {
+  expected=$1
+  shift
+  found=$(tools/blood "$@") || status=1
+  [ "$(printf '%s\n' "$found" | tail -n 1)" = "$expected" ] || status=1
+  printf '%s\n' "$found"
+}
+clean "ok: 0 lint findings" lint
+# Not capi/, which C calls, nor lib.blood, which is for whoever installs it: nothing here has to use all of them.
+clean "total: 0 dead (0 lines), 0 only tests use it (0 lines)" lint --dead encoder conformance compare
+
+grep -l '^#!/bin/sh' tools/* | xargs shellcheck || status=1
+actionlint || status=1
+exit $status

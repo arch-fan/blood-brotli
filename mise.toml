@@ -18,12 +18,20 @@ apm = "0.40.1"
 cocogitto = "7.0.0"
 # GitHub's API, for the releases too.
 gh = "2.108.0"
+# The lints of the scripts in tools/ and of GitHub Actions (tools/lint).
+shellcheck = "0.12.0"
+actionlint = "1.7.12"
 
 [tasks.check]
 description = "Types, lints and tests: run it before every commit"
 depends = ["fetch"]
 # Blood has no formatter yet.
-run = ["tools/blood check", "tools/blood lint", "tools/blood test"]
+run = ["tools/blood check", "tools/lint", "tools/blood test"]
+
+[tasks.lint]
+description = "Only the lints: of Blood, of dead code, of the scripts and of GitHub Actions"
+depends = ["fetch"]
+run = "tools/lint"
 
 [tasks.test]
 description = "Run the tests"
