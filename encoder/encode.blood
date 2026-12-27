@@ -234,7 +234,7 @@ priv fn Core.put_cheapest(mut c: Core, shared: Shared, data: [u8], from: u64, to
         } else {
             if noise { mode = best_mode(data, at, guessed) }
             noise = false
-            let costs = MetaBlock.build(data, at, move guessed, mode, Division.Quick).costs(data, at, end, true)
+            let costs = MetaBlock.build(data, at, move guessed, mode, .Quick).costs(data, at, end, true)
             path.parse(data, shared, at, end, c.reach, c.how, if once { c.how.starts } else { 2 }, copies, costs, mut recent, mut commands)
         }
         at = end
@@ -247,7 +247,7 @@ priv fn Core.put_cheapest(mut c: Core, shared: Shared, data: [u8], from: u64, to
     }
     for round in 2..c.how.rounds + 1 {
         // Or from the codes of the round before.
-        let costs = MetaBlock.build(data, from, move commands, mode, if round == 2 { Division.Quick } else { c.how.division }).costs(data, from, to, false)
+        let costs = MetaBlock.build(data, from, move commands, mode, if round == 2 { .Quick } else { c.how.division }).costs(data, from, to, false)
         commands = []
         recent = c.recent
         path.parse(data, shared, from, to, c.reach, c.how, c.how.starts, copies, costs, mut recent, mut commands)

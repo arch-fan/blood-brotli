@@ -129,7 +129,7 @@ priv fn size_name(size: SampleSize) -> str { match size { .Tiny => "tiny", .Smal
 
 priv fn add_random(mut out: Vec<Case>) {
     // Most are small, because small ones find the same bugs and many more of them fit.
-    for (size, count, cost) in [(SampleSize.Small, 3000u64, 15000u64), (SampleSize.Medium, 600, 100000), (SampleSize.Large, 60, 900000)] {
+    for (size, count, cost) in [(SampleSize.Small, 3000u64, 15000u64), (.Medium, 600, 100000), (.Large, 60, 900000)] {
         for seed in 0..count {
             out.push(Case { group: "random", name: "${size_name(size)} $seed", cost, job: .Random { seed, size } })
         }
