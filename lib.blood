@@ -80,16 +80,16 @@ pub fn compress_level_into(input: [u8], level: Level, mut out: Vec<u8>) -> u64 {
     compress_with_options_into(input, EncodeOptions { level }, mut out)
 }
 
-/// Compresses `input` with `opts`.
-pub fn compress_with_options(input: [u8], opts: EncodeOptions) -> Vec<u8> {
+/// Compresses `input` with `options`.
+pub fn compress_with_options(input: [u8], options: EncodeOptions) -> Vec<u8> {
     let out: Vec<u8> = []
-    let _ = compress_with_options_into(input, opts, mut out)
+    let _ = compress_with_options_into(input, options, mut out)
     out
 }
 
 /// Appends to `out` what [[compress_with_options]] returns, and returns how many bytes that is.
-pub fn compress_with_options_into(input: [u8], opts: EncodeOptions, mut out: Vec<u8>) -> u64 {
-    compress_with_dict_options_into(input, no_dict(), opts, mut out)
+pub fn compress_with_options_into(input: [u8], options: EncodeOptions, mut out: Vec<u8>) -> u64 {
+    compress_with_dict_options_into(input, no_dict(), options, mut out)
 }
 
 /// Compresses `input` with the standard options and copies from `dict`. Decoding takes the same
@@ -100,19 +100,19 @@ pub fn compress_with_dict(input: [u8], dict: Dict) -> Vec<u8> {
     out
 }
 
-/// Compresses `input` with `opts` and copies from `dict`. Decoding takes the same dictionary.
-pub fn compress_with_dict_options(input: [u8], dict: Dict, opts: EncodeOptions) -> Vec<u8> {
+/// Compresses `input` with `options` and copies from `dict`. Decoding takes the same dictionary.
+pub fn compress_with_dict_options(input: [u8], dict: Dict, options: EncodeOptions) -> Vec<u8> {
     let out: Vec<u8> = []
-    let _ = compress_with_dict_options_into(input, dict, opts, mut out)
+    let _ = compress_with_dict_options_into(input, dict, options, mut out)
     out
 }
 
 /// Appends to `out` what [[compress_with_dict_options]] returns, and returns how many bytes
 /// that is.
 pub fn compress_with_dict_options_into(
-    input: [u8], dict: Dict, opts: EncodeOptions, mut out: Vec<u8>,
+    input: [u8], dict: Dict, options: EncodeOptions, mut out: Vec<u8>,
 ) -> u64 {
-    encode_whole(input, dict, opts, mut out)
+    encode_whole(input, dict, options, mut out)
 }
 
 /// Compresses a stream in pieces.
@@ -138,13 +138,13 @@ pub struct Encoder {
 /// An encoder with the standard options.
 pub fn Encoder.new() -> Encoder { new_encoder(EncodeOptions.standard(), no_dict()) }
 
-/// An encoder with `opts`.
-pub fn Encoder.with_options(opts: EncodeOptions) -> Encoder { new_encoder(opts, no_dict()) }
+/// An encoder with `options`.
+pub fn Encoder.with_options(options: EncodeOptions) -> Encoder { new_encoder(options, no_dict()) }
 
-/// An encoder with `opts` that copies from `dict`, which it keeps. Decoding takes the same dictionary.
+/// An encoder with `options` that copies from `dict`, which it keeps. Decoding takes the same dictionary.
 /// To use it for more streams, give each one a `dict.clone()`: it copies the index too, which takes
 /// much less than indexing it again.
-pub fn Encoder.with_dict(opts: EncodeOptions, move dict: Dict) -> Encoder { new_encoder(opts, move dict) }
+pub fn Encoder.with_dict(options: EncodeOptions, move dict: Dict) -> Encoder { new_encoder(options, move dict) }
 
 /// Adds `chunk` to the stream. What it compresses to may come out now or in a later call.
 pub fn Encoder.push(mut e: Encoder, chunk: [u8], mut out: Vec<u8>) { e.stream.push(e.dict.shared, chunk, mut out) }
@@ -160,12 +160,12 @@ pub fn Encoder.finish(move e: Encoder, mut out: Vec<u8>) { e.stream.finish(e.dic
 
 priv fn no_dict() -> Dict { Dict { shared: brotli_encode.core.Shared.none() } }
 
-priv fn new_encoder(opts: EncodeOptions, move dict: Dict) -> Encoder {
-    Encoder { dict, stream: brotli_encode.core.Stream.new(opts.level, opts.window_log, opts.size_hint) }
+priv fn new_encoder(options: EncodeOptions, move dict: Dict) -> Encoder {
+    Encoder { dict, stream: brotli_encode.core.Stream.new(options.level, options.window_log, options.size_hint) }
 }
 
-priv fn encode_whole(input: [u8], dict: Dict, opts: EncodeOptions, mut out: Vec<u8>) -> u64 {
+priv fn encode_whole(input: [u8], dict: Dict, options: EncodeOptions, mut out: Vec<u8>) -> u64 {
     let before = out.len()
-    brotli_encode.core.encode(dict.shared, input, opts.level, opts.window_log, mut out)
+    brotli_encode.core.encode(dict.shared, input, options.level, options.window_log, mut out)
     out.len() - before
 }

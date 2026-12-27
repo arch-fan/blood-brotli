@@ -44,4 +44,6 @@ this repository.
   with any. Fix the code: do not turn a rule off, or leave a file out, unless you are told to.
 - No dead code either, nor what only the tests use. `tools/lint` looks for it everywhere but in `capi/` and `lib.blood`: what
   uses them is not here.
+- Names follow the Blood Lexicon (`tools/blood guide naming`): `options`, not `opts`. `blood-lint.json` makes the lints
+  check it.
 - Conventional commits, which Actions checks. `feat` makes a minor version, and `fix` and `perf` a patch (`cog.toml`).
