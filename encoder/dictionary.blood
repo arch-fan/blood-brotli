@@ -9,7 +9,6 @@ priv const LONGEST_WORD: u64 = 37
 /// The longest suffix in TRANSFORMS.
 priv const LONGEST_ENDING: u64 = 8
 priv const WORD_HASH_BITS: u64 = 14
-priv const WORD_COUNT: u64 = 13504
 priv const NO_WORD: u32 = 0xffff_ffff
 
 /// Where the words of each length start in WORDS.

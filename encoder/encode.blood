@@ -458,9 +458,7 @@ priv fn Stream.slide(mut s: Stream) {
     if s.from < kept + kept / 2 { return }
     let gone = s.core[0].forget(s.from - kept)
     if gone == 0 { return }
-    let rest = s.data.len() - gone
-    s.data.copy_within(0, gone, rest)
-    s.data.truncate(rest)
+    s.data.consume(gone)
     s.from -= gone
     s.gone += gone
 }
