@@ -117,6 +117,101 @@ priv fn lines(size: u64) -> Vec<u8> {
     out
 }
 
+/// Some of `kinds` words of four to nine letters, one after another: many short copies, from anywhere before.
+priv fn words(size: u64, kinds: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(size + 9)
+    let state: u64 = 1
+    while out.len() < size {
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        // Always the same letters for the same word.
+        let word = ((state >> 40) % kinds + 1).wrapping_mul(0x9e37_79b1_85eb_ca87)
+        for i in 0..4 + word % 6 { out.push((97 + ((word >> (6 * i + 8)) & 63) % 26).to_u8()) }
+    }
+    out
+}
+
+test "copies are never from farther than the window" {
+    let data = words(40_000, 700)
+    for level in 0..12u8 {
+        for window_log in [10u64, 12, 14] {
+            check_decodes(compress_with_options(data, EncodeOptions { level: Level(level), window_log: WindowLog(window_log) }), data)?
+        }
+    }
+}
+
+test "more copies than there is room for in a meta-block" {
+    // Of about six bytes each.
+    let data = words(150_000, 100)
+    for level in 1..6u8 {
+        let out = compress_level(data, Level(level))
+        check_decodes(out, data)?
+        assert out.len() < data.len() / 3
+    }
+}
+
+test "more literals than there are codes for in a meta-block" {
+    // Each 1024 bytes have 16 different ones of their own.
+    let (kinds, data) = (noise(16 * 256, 1), noise(1024 * 256, 2))
+    for i in 0..data.len() { data[i] = kinds[i / 1024 * 16 + (data[i] & 15).to_u64()] }
+    for (level, most) in [(9u8, 210_000u64), (10u8, 157_000u64)] {
+        let out = compress_level(data, Level(level))
+        check_decodes(out, data)?
+        assert out.len() < most
+    }
+}
+
+test "compressing to a slice" {
+    let inputs: Vec<Vec<u8>> = [[], std.bytes.of_str("abc"), std.bytes.of_str(TEXT), lines(100_000)]
+    for data in inputs {
+        for level in [0u8, 1, 5, 10] {
+            let options = EncodeOptions { level: Level(level) }
+            let want = compress_with_options(data, options)
+            for room in [want.len(), 2 * data.len() + 100] {
+                let out: Vec<u8> = Vec.filled(room, 7u8)
+                assert compress_to_slice(data, options, mut out.view_of_mut()) == .Some(want.len())
+                assert out.view_of()[0..want.len()] == want
+            }
+            let less: Vec<u8> = Vec.filled(want.len() - 1, 7u8)
+            assert compress_to_slice(data, options, mut less.view_of_mut()) is .None
+        }
+    }
+}
+
+test "a stream to memory that is there already is the same one" {
+    let data = lines(200_000)
+    data.push_bytes(noise(150_000, 5))
+    data.push_bytes(lines(90_000))
+    for level in [0u8, 1, 5, 10] {
+        for piece in [5000u64, 45_000, 200_000] {
+            let parts: Vec<Vec<u8>> = []
+            for at in 0..(data.len() - 1) / piece + 1 { parts.push(data.slice(at * piece, std.num.min((at + 1) * piece, data.len()))) }
+            let options = EncodeOptions { level: Level(level) }
+            let e = Encoder.with_options(options)
+            let want: Vec<u8> = []
+            for part in parts { e.push(part, mut want) }
+            e.finish(mut want)
+            check_decodes(want, data)?
+            for room in [0u64, 1, 30_000, 1 << 20] {
+                let e = Encoder.with_options(options)
+                let all: Vec<u8> = []
+                let page: Vec<u8> = Vec.filled(room, 7u8)
+                let rest: Vec<u8> = []
+                for part in parts {
+                    let size = e.push_to_slice(part, mut page.view_of_mut(), mut rest)
+                    assert rest.is_empty() || size == room
+                    all.push_bytes(page.view_of()[0..size])
+                    all.push_bytes(rest)
+                    rest.clear()
+                }
+                let size = e.finish_to_slice(mut page.view_of_mut(), mut rest)
+                all.push_bytes(page.view_of()[0..size])
+                all.push_bytes(rest)
+                assert all == want
+            }
+        }
+    }
+}
+
 test "a stream much longer than its window takes little memory" {
     let data = lines(400_000)
     for level in [1u8, 5, 10] {
@@ -133,6 +228,46 @@ test "a stream much longer than its window takes little memory" {
         e.finish(mut out)
         check_decodes(out, data)?
         assert out.len() < data.len() / 3
+    }
+}
+
+test "small pieces of data, larger and smaller than the ones before" {
+    let data = lines(90_000)
+    data.append_copy(noise(20_000, 6))
+    data.append_copy(words(60_000, 40))
+    for level in [0u8, 1, 2] {
+        for sizes in [[100u64, 512, 513, 768, 1024], [1025, 2048, 3000, 4097, 8192], [40, 9000, 300, 16_384, 17_000], [70_000, 2, 0, 600, 5000], [1000, 1025, 700, 1200, 1300]] {
+            for flushes in [false, true] {
+                let e = Encoder.with_options(EncodeOptions { level: Level(level) })
+                let out: Vec<u8> = []
+                let (at, turn) = (0u64, 0u64)
+                while at < data.len() {
+                    let to = std.num.min(at + sizes[turn / 3 % 5], data.len())
+                    e.push(data.view_of()[at..to], mut out)
+                    if flushes && turn % 4 == 1 { e.flush(mut out) }
+                    at = to
+                    turn += 1
+                }
+                e.finish(mut out)
+                check_decodes(out, data)?
+            }
+        }
+    }
+}
+
+test "the smaller the pieces, the less memory the lowest levels keep" {
+    let data = lines(100_000)
+    for level in [0u8, 1] {
+        for (piece, most) in [(400u64, 2000u64), (1024, 8000), (4096, 26_000)] {
+            let e = Encoder.with_options(EncodeOptions { level: Level(level) })
+            let out: Vec<u8> = []
+            for at in 0..data.len() / piece {
+                e.push(data.view_of()[at * piece..(at + 1) * piece], mut out)
+                assert e.stream.data.cap() <= most
+            }
+            e.finish(mut out)
+            check_decodes(out, data.slice(0, data.len() / piece * piece))?
+        }
     }
 }
 

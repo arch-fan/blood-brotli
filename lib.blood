@@ -92,6 +92,14 @@ pub fn compress_with_options_into(input: [u8], options: EncodeOptions, mut out: 
     compress_with_dict_options_into(input, no_dict(), options, mut out)
 }
 
+/// Compresses `input` with `options` to the start of `output`, and returns how many bytes that is, or `None` if they
+/// don't fit. It takes less memory than the others, which have all the output in theirs.
+pub fn compress_to_slice(input: [u8], options: EncodeOptions, mut output: [u8]) -> Option<u64> {
+    let rest: Vec<u8> = []
+    let size = brotli_encode.core.encode(no_dict().shared, input, options.level, options.window_log, mut output, mut rest)
+    if rest.is_empty() { .Some(size) } else { .None }
+}
+
 /// Compresses `input` with the standard options and copies from `dict`. Decoding takes the same
 /// dictionary.
 pub fn compress_with_dict(input: [u8], dict: Dict) -> Vec<u8> {
@@ -122,6 +130,9 @@ pub fn compress_with_dict_options_into(
 /// depends on the level, the window and the dictionary, and never on how long the stream is.
 /// Without `finish`, the stream is cut short, and decoders refuse it.
 ///
+/// At levels 0 and 1, a chunk of 64 KiB or more doesn't copy from the ones before it when none of their bytes wait to be
+/// compressed: that takes less time and memory, and a little more output.
+///
 /// ```blood
 /// let e = brotli_encode.Encoder.with_options(brotli_encode.EncodeOptions { level: 5 })
 /// let out: Vec<u8> = []
@@ -147,16 +158,38 @@ pub fn Encoder.with_options(options: EncodeOptions) -> Encoder { new_encoder(opt
 pub fn Encoder.with_dict(options: EncodeOptions, move dict: Dict) -> Encoder { new_encoder(options, move dict) }
 
 /// Adds `chunk` to the stream. What it compresses to may come out now or in a later call.
-pub fn Encoder.push(mut e: Encoder, chunk: [u8], mut out: Vec<u8>) { e.stream.push(e.dict.shared, chunk, mut out) }
+pub fn Encoder.push(mut e: Encoder, chunk: [u8], mut out: Vec<u8>) {
+    let none: [u8; 0] = []
+    let _ = e.stream.push(e.dict.shared, chunk, mut none, mut out)
+}
+
+/// Adds `chunk` to the stream as `push` does, but what comes out goes to the start of `output`, and only what doesn't fit
+/// goes to `out`, which takes less memory. Returns how many bytes are in `output`: none if `out` had something already,
+/// which has to be read before.
+pub fn Encoder.push_to_slice(mut e: Encoder, chunk: [u8], mut output: [u8], mut out: Vec<u8>) -> u64 {
+    e.stream.push(e.dict.shared, chunk, mut output, mut out)
+}
 
 /// Writes everything pushed so far, up to a whole byte: a decoder given the output up to here
 /// returns all the input up to here. Each flush costs some compression.
-pub fn Encoder.flush(mut e: Encoder, mut out: Vec<u8>) { e.stream.flush(e.dict.shared, mut out) }
+pub fn Encoder.flush(mut e: Encoder, mut out: Vec<u8>) {
+    let none: [u8; 0] = []
+    let _ = e.stream.flush(e.dict.shared, mut none, mut out)
+}
+
+/// Does what `flush` does, to `output` and `out` as `push_to_slice`.
+pub fn Encoder.flush_to_slice(mut e: Encoder, mut output: [u8], mut out: Vec<u8>) -> u64 { e.stream.flush(e.dict.shared, mut output, mut out) }
 
 /// Writes what is left and ends the stream. Nothing can come after that, so it takes the encoder. One
 /// that has to leave another in its place, such as a field, comes out with
 /// `std.mem.replace(mut place, Encoder.new())`: a new encoder takes no memory until it has data.
-pub fn Encoder.finish(move e: Encoder, mut out: Vec<u8>) { e.stream.finish(e.dict.shared, mut out) }
+pub fn Encoder.finish(move e: Encoder, mut out: Vec<u8>) {
+    let none: [u8; 0] = []
+    let _ = e.stream.finish(e.dict.shared, mut none, mut out)
+}
+
+/// Does what `finish` does, to `output` and `out` as `push_to_slice`.
+pub fn Encoder.finish_to_slice(move e: Encoder, mut output: [u8], mut out: Vec<u8>) -> u64 { e.stream.finish(e.dict.shared, mut output, mut out) }
 
 priv fn no_dict() -> Dict { Dict { shared: brotli_encode.core.Shared.none() } }
 
@@ -166,6 +199,7 @@ priv fn new_encoder(options: EncodeOptions, move dict: Dict) -> Encoder {
 
 priv fn encode_whole(input: [u8], dict: Dict, options: EncodeOptions, mut out: Vec<u8>) -> u64 {
     let before = out.len()
-    brotli_encode.core.encode(dict.shared, input, options.level, options.window_log, mut out)
+    let none: [u8; 0] = []
+    let _ = brotli_encode.core.encode(dict.shared, input, options.level, options.window_log, mut none, mut out)
     out.len() - before
 }

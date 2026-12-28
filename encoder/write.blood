@@ -10,6 +10,19 @@ priv const LENGTH_SIZES: [u8; 6] = [2, 4, 3, 2, 2, 4]
 priv const BLOCK_BASE: [u32; 27] = [1, 5, 9, 13, 17, 25, 33, 41, 49, 65, 81, 97, 113, 145, 177, 209, 241, 305, 369, 497, 753, 1265, 2289, 4337, 8433, 16625, 16793841]
 priv const BLOCK_EXTRA: [u8; 26] = [2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 6, 6, 7, 8, 9, 10, 11, 12, 13, 24]
 
+/// Writes the first `count` bits of `bytes`, which has 7 bytes more.
+@overflow(wrap)
+priv fn put_bits(bytes: [u8], count: u64, mut w: brotli_encode.bits.Writer) {
+    let at: u64 = 0
+    let left = count
+    while left > 0 {
+        let some = std.num.min(left, 56)
+        w.put(std.bytes.load_u64_le(bytes, at) & ((1 << some) - 1), some)
+        at += 7
+        left -= some
+    }
+}
+
 /// Bits that say which of `size` symbols.
 priv fn symbol_bits(size: u64) -> u64 { 64 - (size - 1).leading_zeros() }
 
@@ -21,80 +34,120 @@ priv fn put_word(words: [u32], symbol: u64, mut w: brotli_encode.bits.Writer) {
     w.put(word & 0xffff, word >> 16)
 }
 
-/// Writes a code for symbols with these counts, with words of up to `limit` bits, and sets `words`
+/// Writes a code for symbols with these counts, with words of up to `limit` bits, 3 at least, and sets `words`
 /// to them.
-@overflow(wrap)
 priv fn put_code(counts: [u32], limit: u64, mut w: brotli_encode.bits.Writer, mut words: [u32]) {
-    let size = counts.len()
+    if put_simple_code(counts, mut w, mut words) { return }
     let lengths = [0u8; 704]
-    let present = brotli_encode.prefix.lengths(counts, limit, mut lengths)
-    if present > 4 {
-        put_lengths(lengths, size, mut w)
-        brotli_encode.prefix.words(lengths[0..size], mut words)
-        return
-    }
-    let bits = symbol_bits(size)
-    // The few symbols there are, the shorter words first.
+    let _ = brotli_encode.prefix.lengths(counts, limit, mut lengths)
+    put_lengths(lengths, counts.len(), mut w)
+    brotli_encode.prefix.words(lengths[0..counts.len()], mut words)
+}
+
+/// The words for two symbols, for three, and for four with codes that are as long and that are not, as
+/// [[brotli_encode.prefix.words]] has them, the shorter ones first.
+priv const SIMPLE_WORDS: [[u32; 4]; 4] = [
+    [0x10000, 0x10001, 0, 0]
+    [0x10000, 0x20001, 0x20003, 0]
+    [0x20000, 0x20002, 0x20001, 0x20003]
+    [0x10000, 0x20001, 0x30003, 0x30007]
+]
+
+/// Does what [[put_code]] does if there are four symbols at most, and nothing otherwise. Returns whether it did.
+@overflow(wrap)
+priv fn put_simple_code(counts: [u32], mut w: brotli_encode.bits.Writer, mut words: [u32]) -> bool {
     let few = [0u64; 4]
     let n: u64 = 0
-    let at: u64 = 0
-    while at < size && n < present {
-        // Most of them are not there.
-        if at + 8 <= size && std.bytes.load_u64_le(lengths, at) == 0 {
-            at += 8
-            continue
-        }
-        if lengths[at] > 0 {
-            let k = n
-            while k > 0 && lengths[few[k - 1]] > lengths[at] {
-                few[k] = few[k - 1]
-                k -= 1
-            }
-            few[k] = at
+    let from: u64 = 0
+    while from < counts.len() {
+        let some = brotli_encode.prefix.which(counts, from)
+        while some != 0 {
+            if n == 4 { return false }
+            let i = from + some.trailing_zeros()
+            some &= some - 1
+            few[n] = (counts[i].to_u64() << 16) | i
             n += 1
         }
-        at += 1
+        from += 64
     }
+    words.fill(0)
+    let simple = put_simple(mut few, n, symbol_bits(counts.len()), mut w)
+    for k in 0..n { words[few[k]] = simple[k] }
+    true
+}
+
+/// Writes a code for the first `n` symbols of `few`, which have their counts << 16, in `bits` bits each. Leaves them there
+/// without the counts, in another order, and returns their words.
+@overflow(wrap)
+priv fn put_simple(mut few: [u64; 4], n: u64, bits: u64, mut w: brotli_encode.bits.Writer) -> [u32; 4] {
     if n < 2 {
         // One symbol, which then takes no bits.
-        w.put(1, 4)
-        w.put(few[0], bits)
-        words.fill(0)
-        return
+        few[0] &= 0xffff
+        w.put(1 | (few[0] << 4), 4 + bits)
+        return [0u32; 4]
     }
-    w.put(1 | ((n - 1) << 2), 4)
-    for i in 0..n { w.put(few[i], bits) }
-    if n == 4 { w.put(if lengths[few[0]] == 1 { 1 } else { 0 }, 1) }
-    brotli_encode.prefix.words(lengths[0..size], mut words)
+    // The heaviest ones have the shorter words, and of those alike, the last ones: here they come first.
+    for k in 0..n { few[k] = std.u64.MAX - few[k] }
+    sort_few(mut few, n)
+    let weights = [0u64; 4]
+    for k in 0..n { weights[k] = (std.u64.MAX - few[k]) >> 16 }
+    let uneven = n == 4 && weights[0] > weights[2] + weights[3]
+    let words = SIMPLE_WORDS[n - 2 + if uneven { 1 } else { 0 }]
+    // Those with words as long go in order.
+    for k in 0..n { few[k] = ((std.u64.MAX - few[k]) & 0xffff) | (words[k].to_u64() >> 16 << 16) }
+    sort_few(mut few, n)
+    let all = 1 | ((n - 1) << 2)
+    let count: u64 = 4
+    for k in 0..n {
+        few[k] &= 0xffff
+        all |= few[k] << count
+        count += bits
+    }
+    // Only four of them have to say which code it is.
+    if uneven { all |= 1 << count }
+    w.put(all, count + n / 4)
+    words
 }
+
+@inline(never)
+@overflow(wrap)
+priv fn sort_few(mut few: [u64; 4], n: u64) { for i in 1..n { for k in 0..n - i { if few[k] > few[k + 1] { few.swap(k, k + 1) } } } }
 
 /// How to write some code lengths.
 priv struct Plan {
     /// Symbols, and << 8 the extra bits of the repeats.
-    symbols: [u16; 704]
+    symbols: [u16; 706]
     n: u64
     code: [u8; 18]
     bits: u64
 }
 
-/// The shortest way to write the first `all` code lengths, with their runs shortened where that helps.
+/// The shortest way to write the first `all` code lengths, with their runs shortened where that helps. After them, all are 0.
 @overflow(wrap)
-priv fn plan_lengths(lengths: [u8], all: u64) -> Plan {
-    let size = all
-    while lengths[size - 1] == 0 { size -= 1 }
-    let best = Plan { symbols: [0u16; 704], n: 0, code: [0u8; 18], bits: 0 }
-    best.n = run_lengths(lengths[0..size], true, mut best.symbols)
+priv fn plan_lengths(lengths: [u8; 704], all: u64) -> Plan {
+    let from = (all - 1) / 64 * 64
+    let some = brotli_encode.prefix.which_lengths(lengths, from)
+    while some == 0 {
+        from -= 64
+        some = brotli_encode.prefix.which_lengths(lengths, from)
+    }
+    let starts = [0u16; 706]
+    let runs = find_runs(lengths, from + 64 - some.leading_zeros(), mut starts)
+    let best = Plan { symbols: [0u16; 706], n: 0, code: [0u8; 18], bits: 0 }
+    best.n = put_runs(lengths, starts, runs, true, mut best.symbols)
     let counts = [0u32; 18]
     for x in best.symbols[0..best.n] { counts[(x & 255).to_u64()] += 1 }
     best.bits = lengths_size(counts, mut best.code)
     if counts[16] > 0 {
         // And if the lengths that are not 0 were not repeated.
+        let zeros = counts[0]
         for s in 1..17u64 { counts[s] = 0 }
-        for len in lengths[0..size] { if len > 0 { counts[len.to_u64()] += 1 } }
+        for k in 0..runs { counts[(lengths[starts[k].to_u64()] & 15).to_u64()] += (starts[k + 1] - starts[k]).to_u32() }
+        counts[0] = zeros
         let code = [0u8; 18]
         let bits = lengths_size(counts, mut code)
         if bits < best.bits {
-            best.n = run_lengths(lengths[0..size], false, mut best.symbols)
+            best.n = put_runs(lengths, starts, runs, false, mut best.symbols)
             best.code = code
             best.bits = bits
         }
@@ -102,31 +155,31 @@ priv fn plan_lengths(lengths: [u8], all: u64) -> Plan {
     best
 }
 
-priv fn put_lengths(lengths: [u8], all: u64, mut w: brotli_encode.bits.Writer) { put_plan(plan_lengths(lengths, all), mut w) }
+priv fn put_lengths(lengths: [u8; 704], all: u64, mut w: brotli_encode.bits.Writer) { put_plan(plan_lengths(lengths, all), mut w) }
 
 @overflow(wrap)
 priv fn put_plan(plan: Plan, mut w: brotli_encode.bits.Writer) {
     let best_code = plan.code
     let used: u64 = 0
-    for len in best_code { if len > 0 { used += 1 } }
+    for len in best_code { used += std.num.min(len, 1).to_u64() }
     // The reader stops once the code is complete, which one symbol alone never makes it.
     let last: u64 = 18
     if used > 1 { while best_code[LENGTH_ORDER[last - 1].to_u64()] == 0 { last -= 1 } }
     let skip: u64 = 0
     if best_code[1] == 0 && best_code[2] == 0 { skip = if best_code[3] == 0 { 3 } else { 2 } }
-    w.put(skip, 2)
-    for i in skip..last {
-        let len = best_code[LENGTH_ORDER[i].to_u64()].to_u64()
-        w.put(LENGTH_CODES[len].to_u64(), LENGTH_SIZES[len].to_u64())
-    }
     let words = [0u32; 18]
     brotli_encode.prefix.words(best_code, mut words)
     // One symbol alone takes no bits, but a repeat still says how long it is.
     if used < 2 { words = [0u32; 18] }
-    // They fit in the room that there is after a check.
+    // All of it fits in the room that there is after a check.
     if w.place.full() { w.spill() }
     let place = w.place
     let buf = w.buf.view_of_mut()
+    place.put(mut buf, skip, 2)
+    for i in skip..last {
+        let len = best_code[LENGTH_ORDER[i].to_u64()].to_u64()
+        place.put(mut buf, LENGTH_CODES[len].to_u64(), LENGTH_SIZES[len].to_u64())
+    }
     for x in plan.symbols[0..plan.n] {
         let s = (x & 31).to_u64()
         let word = words[s].to_u64()
@@ -138,6 +191,7 @@ priv fn put_plan(plan: Plan, mut w: brotli_encode.bits.Writer) {
 
 /// Sets `code` to the lengths of a code for symbols that come so often, and returns how many bits they
 /// take with it, extra ones and the code too.
+@inline(never)
 @overflow(wrap)
 priv fn lengths_size(counts: [u32], mut code: [u8]) -> u64 {
     let _ = brotli_encode.prefix.lengths(counts, 5, mut code)
@@ -161,12 +215,14 @@ priv fn put_shorter_code(counts: [u32], mut w: brotli_encode.bits.Writer, mut wo
     let even: Vec<u32> = Vec.with_capacity(size)
     for c in counts { even.push(c) }
     smooth(mut even)
-    let others = [0u8; 704]
-    let _ = brotli_encode.prefix.lengths(even, 15, mut others)
-    let other = plan_lengths(others, size)
-    if other.bits + brotli_encode.prefix.size(counts, others[0..size]) < bits {
-        lengths = others
-        plan = other
+    if even.view_of() != counts {
+        let others = [0u8; 704]
+        let _ = brotli_encode.prefix.lengths(even, 15, mut others)
+        let other = plan_lengths(others, size)
+        if other.bits + brotli_encode.prefix.size(counts, others[0..size]) < bits {
+            lengths = others
+            plan = other
+        }
     }
     put_plan(plan, mut w)
     brotli_encode.prefix.words(lengths[0..size], mut words)
@@ -232,59 +288,95 @@ priv fn smooth(mut counts: Vec<u32>) {
     }
 }
 
-/// Code lengths as symbols: 0 to 15, 16 to repeat the last one that wasn't 0 and 17 to repeat
-/// 0, with their extra bits << 8. Returns how many there are. `others` is whether to use 16.
+/// Sets `starts` to where each run of the first `size` lengths starts, and then to `size`. Returns how many runs there are.
 @overflow(wrap)
-priv fn run_lengths(lengths: [u8], others: bool, mut out: [u16]) -> u64 {
+priv fn find_runs(lengths: [u8; 704], size: u64, mut starts: [u16; 706]) -> u64 {
+    let n: u64 = 1
+    let at: u64 = 1
+    while at < size {
+        // Which ones are not as the one before: where runs end is hard to foresee.
+        let from = std.num.min(at, 640)
+        let low = (std.simd.u8x32.load(lengths, from) == std.simd.u8x32.load(lengths, from - 1)).bitmask().to_u64()
+        let high = (std.simd.u8x32.load(lengths, from + 32) == std.simd.u8x32.load(lengths, from + 31)).bitmask().to_u64()
+        let some = ((low | (high << 32)) ^ std.u64.MAX) >> (at - from)
+        if size - at < 64 { some &= (1 << (size - at)) - 1 }
+        while some != 0 {
+            starts[n] = (at + some.trailing_zeros()).to_u16()
+            n += 1
+            some &= some - 1
+        }
+        at += 64
+    }
+    starts[n] = size.to_u16()
+    n
+}
+
+/// Zeros in a row, up to one less than this many, as [[put_run]] writes them: two symbols at most, and how many << 32.
+priv const ZERO_RUNS: [u64; 75] = zero_runs()
+
+priv fn zero_runs() -> [u64; 75] {
+    let out = [0u64; 75]
+    for run in 0..75u64 {
+        let some = [0u16; 706]
+        let n = if run < 3 { run } else { put_run(0, run, true, mut some, 0) }
+        out[run] = some[0].to_u64() | (some[1].to_u64() << 16) | (n << 32)
+    }
+    out
+}
+
+/// Code lengths as symbols, for the `runs` that [[find_runs]] found: 0 to 15, 16 to repeat the last one that wasn't 0 and 17
+/// to repeat 0, with their extra bits << 8. Returns how many there are. `others` is whether to use 16.
+@overflow(wrap)
+priv fn put_runs(lengths: [u8; 704], starts: [u16; 706], runs: u64, others: bool, mut out: [u16; 706]) -> u64 {
     let n: u64 = 0
-    let last: u8 = 8
-    let i: u64 = 0
-    while i < lengths.len() {
-        let len = lengths[i]
-        let run: u64 = 1
-        if len == 0 { while i + run + 8 <= lengths.len() && std.bytes.load_u64_le(lengths, i + run) == 0 { run += 8 } }
-        while i + run < lengths.len() && lengths[i + run] == len { run += 1 }
-        i += run
-        if len > 0 && len != last {
-            out[n] = len.to_u16()
-            n += 1
-            last = len
-            run -= 1
-        }
-        // A run of a repeat's own symbol multiplies the count so far by 4 or by 8.
-        let bits: u64 = if len == 0 { 3 } else { 2 }
-        let symbol = bits.to_u16() + 14
-        // One more than a full repeat is shorter as a length and a repeat.
-        if run == 3 + (1 << bits) {
-            out[n] = len.to_u16()
-            n += 1
-            run -= 1
-        }
-        if run < 3 || (len > 0 && !others) {
-            for _ in 0..run {
-                out[n] = len.to_u16()
-                n += 1
-            }
+    let last: u64 = 8
+    for k in 0..runs {
+        let at = starts[k].to_u64()
+        let run = starts[k + 1].to_u64() - at
+        let len = lengths[at].to_u64()
+        // The first one goes as it is, unless it repeats the last one that wasn't 0.
+        out[n] = len.to_u16()
+        let some = (0 - len) >> 63
+        let fresh = some & ((0 - (len ^ last)) >> 63)
+        n += fresh
+        run -= fresh
+        last ^= (last ^ len) & (0 - fresh)
+        if run >= if len == 0 { 75 } else { 3 } {
+            n = put_run(len, run, others, mut out, n)
             continue
         }
-        // The digits, the last one first.
-        let digits = [0u16; 8]
-        let count: u64 = 0
-        run -= 3
-        while true {
-            digits[count] = (run & ((1 << bits) - 1)).to_u16()
-            count += 1
-            run >>= bits
-            if run == 0 { break }
-            run -= 1
-        }
-        while count > 0 {
-            count -= 1
-            out[n] = symbol | (digits[count] << 8)
-            n += 1
-        }
+        // One or two more, or none, or else zeros.
+        let symbols = ZERO_RUNS[run & (some - 1)] | (len * 0x1_0001)
+        out[n] = symbols.to_u16()
+        out[n + 1] = (symbols >> 16).to_u16()
+        n += (symbols >> 32) + (run & (0 - some))
     }
     n
+}
+
+/// Writes `len` as many times as `run` says, 3 at least, to `out[at..]`, and returns where it ends.
+@inline(never)
+@overflow(wrap)
+priv fn put_run(len: u64, run: u64, others: bool, mut out: [u16; 706], at: u64) -> u64 {
+    let (n, left) = (at, run)
+    let bits: u64 = if len == 0 { 3 } else { 2 }
+    let repeats = len == 0 || others
+    // One more than a full repeat is shorter as a length and a repeat.
+    while !repeats && left > 0 || left == 3 + (1 << bits) {
+        out[n] = len.to_u16()
+        n += 1
+        left -= 1
+    }
+    if repeats { put_repeats(left - 3, bits, mut out, n) } else { n }
+}
+
+/// Writes the repeats that stand for 3 more than `more`, and returns where they end. Each one multiplies the count so far by 4
+/// or by 8.
+@overflow(wrap)
+priv fn put_repeats(more: u64, bits: u64, mut out: [u16; 706], at: u64) -> u64 {
+    let n = if more >> bits > 0 { put_repeats((more >> bits) - 1, bits, mut out, at) } else { at }
+    out[n] = (bits + 14 | ((more & ((1 << bits) - 1)) << 8)).to_u16()
+    n + 1
 }
 
 /// Writes a count of 1 to 256 (section 9.2).
@@ -467,13 +559,18 @@ priv fn put_size(len: u64, mut w: brotli_encode.bits.Writer) {
 
 /// Writes `data` as it is.
 priv fn put_stored(data: [u8], last: bool, mut w: brotli_encode.bits.Writer) {
-    w.put(0, 1)
-    put_size(data.len(), mut w)
-    w.put(1, 1)
-    w.align()
+    put_stored_header(data.len(), mut w)
     w.push_bytes(data)
     // Stored bytes can't be the last meta-block: an empty one follows.
     if last { w.put(3, 2) }
+}
+
+/// Writes what comes before `len` bytes that go as they are.
+priv fn put_stored_header(len: u64, mut w: brotli_encode.bits.Writer) {
+    w.put(0, 1)
+    put_size(len, mut w)
+    w.put(1, 1)
+    w.align()
 }
 
 /// How many bits there will be after [[put_stored]].

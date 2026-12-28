@@ -91,6 +91,29 @@ priv fn insert_code(len: u64) -> u64 { insert_parts(len) & 255 }
 @inline(always)
 priv fn copy_code(len: u64) -> u64 { copy_parts(len) & 255 }
 
+/// The code of each short copy length, and << 8 the last length with the same one.
+priv const COPY_SPANS: [u32; 256] = copy_spans()
+
+priv fn copy_spans() -> [u32; 256] {
+    let out = [0u32; 256]
+    for len in COPY_BASE[0].to_u64()..256u64 {
+        let code = COPY_PARTS[len] & 255
+        out[len] = code | ((COPY_BASE[code.to_u64() + 1] - 1) << 8)
+    }
+    out
+}
+
+/// The code of a copy length, and the last length that has it too.
+@inline(always)
+priv fn copy_span(len: u64) -> (u64, u64) {
+    if len < SHORT {
+        let span = COPY_SPANS[len].to_u64()
+        return (span & 255, span >> 8)
+    }
+    let code = copy_code(len)
+    (code, COPY_BASE[code + 1].to_u64() - 1)
+}
+
 /// The cells of the table in section 5, for codes of 0-7, 8-15 and 16-23: insert * 4 + copy.
 priv const CELLS: [u16; 12] = [2 << 6, 3 << 6, 6 << 6, 0, 4 << 6, 5 << 6, 8 << 6, 0, 7 << 6, 9 << 6, 10 << 6, 0]
 

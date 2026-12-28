@@ -9,17 +9,25 @@ struct Shelf {
     tags: Vec<u8>
     positions: Vec<u32>
     near: Vec<u32>
+    near_bits: u64
     /// The last position for each 16 bytes: those of a long copy whose first ones are everywhere, as in DNA.
     far: Vec<u32>
     far_bits: u64
     /// The first position that is not in the table yet.
     next: u64
+    /// Where [[Shelf.find]] puts copies before it appends them: not its own, to not clear it for every position.
+    found: Vec<u64>
 }
 
 priv const SHELF_BITS: u64 = 14
 priv const SHELF_WIDTH: u64 = 5
 priv const SHELF_WAYS: u64 = 64
+/// So many of those with the same tag are compared.
+priv const SHELF_TRIES: u64 = 32
+priv const NEAR_BITS: u64 = 14
 priv const FAR_BITS: u64 = 16
+/// At most one copy for each of the three in `near`, one for each way and a far one.
+priv const FOUND: u64 = 128
 
 @inline(always)
 @overflow(wrap)
@@ -27,17 +35,22 @@ priv fn far_slot(word: u64, next: u64, bits: u64) -> u64 { ((word * 0x9e37_79b9_
 
 /// For `size` bytes of data. None for no bytes.
 fn Shelf.new(size: u64) -> Shelf {
-    if size == 0 { return Shelf { bits: 0, tags: [], positions: [], near: [], far: [], far_bits: 0, next: 1 } }
+    if size == 0 { return Shelf { bits: 0, tags: [], positions: [], near: [], near_bits: 0, far: [], far_bits: 0, next: 1, found: [] } }
     let bits = shelf_bits(size)
-    let far_bits = std.num.clamp(64 - size.leading_zeros(), 4, FAR_BITS)
+    let log = 64 - size.leading_zeros()
+    let near_bits = std.num.clamp(log, 12, NEAR_BITS + 2) - 2
+    // Only one in four positions goes there.
+    let far_bits = std.num.clamp(log, 6, FAR_BITS + 2) - 2
     Shelf {
         bits
         tags: Vec.filled(SHELF_WAYS << bits, 0u8)
         positions: Vec.filled(SHELF_WAYS << bits, 0u32)
-        near: Vec.filled(3 << SHELF_BITS, 0u32)
+        near: Vec.filled(3 << near_bits, 0u32)
+        near_bits
         far: Vec.filled(1 << far_bits, 0u32)
         far_bits
         next: 1
+        found: Vec.filled(FOUND, 0u64)
     }
 }
 
@@ -52,7 +65,7 @@ fn Shelf.shift(mut s: Shelf, by: u64) {
 
 @inline(always)
 @overflow(wrap)
-priv fn near_slot(word: u64, bytes: u64) -> u64 { ((bytes - 2) << SHELF_BITS) + (((word << (64 - 8 * bytes)) * 0x9e37_79b1_85eb_ca87) >> (64 - SHELF_BITS)) }
+priv fn near_slot(word: u64, bytes: u64, bits: u64) -> u64 { ((bytes - 2) << bits) + (mixed(word, bytes) >> (64 - bits)) }
 
 /// Appends the copies for the bytes at `at` that don't go past `end`, as length << 32 |
 /// distance: each one is longer and farther than the one before. Then `at` can be found too.
@@ -68,23 +81,22 @@ fn Shelf.find(mut s: Shelf, all: [u8], at: u64, end: u64, reach: u64, mut out: V
     let tags = s.tags.view_of_mut()
     let positions = s.positions.view_of_mut()
     let near = s.near.view_of_mut()
-    let bits = s.bits
-    if tags.len() < SHELF_WAYS << bits || positions.len() < SHELF_WAYS << bits || near.len() < 3 << SHELF_BITS { return }
+    let found = s.found.view_of_mut()
+    let (bits, near_bits) = (s.bits, s.near_bits)
+    if tags.len() < SHELF_WAYS << bits || positions.len() < SHELF_WAYS << bits || near.len() < 3 << near_bits || found.len() < FOUND { return }
     let word = std.bytes.load_u64_le(data, at)
     let here = std.simd.u8x16.load(data, at)
     let limit = end - at
     let best: u64 = 1
-    // At most one for each of the three, and one for each way.
-    let found = [0u64; 128]
     let n: u64 = 0
     for bytes in 2..5u64 {
-        let slot = near_slot(word, bytes)
+        let slot = near_slot(word, bytes, near_bits)
         let back = near[slot].to_u64()
         near[slot] = at.to_u32()
         let distance = at - back
         if distance - 1 >= reach { continue }
         let len = copy_length(data, back, at, here)
-        found[n & 127] = (len << 32) | distance
+        found[n & (FOUND - 1)] = (len << 32) | distance
         if len > best {
             n += 1
             best = len
@@ -99,14 +111,16 @@ fn Shelf.find(mut s: Shelf, all: [u8], at: u64, end: u64, reach: u64, mut out: V
     if next == 0 { next = SHELF_WAYS - 1 }
     // From the last one put on.
     mask = mask.rotate_right(place)
-    while mask != 0 {
+    let tries = SHELF_TRIES
+    while mask != 0 && tries > 0 {
+        tries -= 1
         let k = (mask.trailing_zeros() + place) & (SHELF_WAYS - 1)
         mask &= mask - 1
         let back = positions[row + k].to_u64()
         let distance = at - back
         if distance - 1 >= reach { break }
         let len = copy_length(data, back, at, here)
-        found[n & 127] = (len << 32) | distance
+        found[n & (FOUND - 1)] = (len << 32) | distance
         if len > best {
             n += 1
             best = len
@@ -120,7 +134,7 @@ fn Shelf.find(mut s: Shelf, all: [u8], at: u64, end: u64, reach: u64, mut out: V
     if distance - 1 < reach {
         let len = copy_length(data, back, at, here)
         if len > best {
-            found[n & 127] = (len << 32) | distance
+            found[n & (FOUND - 1)] = (len << 32) | distance
             n += 1
         }
     }
@@ -128,12 +142,12 @@ fn Shelf.find(mut s: Shelf, all: [u8], at: u64, end: u64, reach: u64, mut out: V
     tags[row + next] = tag.to_u8()
     positions[row + next] = at.to_u32()
     for i in 0..n {
-        let len = found[i & 127] >> 32
+        let len = found[i & (FOUND - 1)] >> 32
         if len >= limit {
-            out.push((limit << 32) | (found[i & 127] & 0xffff_ffff))
+            out.push((limit << 32) | (found[i & (FOUND - 1)] & 0xffff_ffff))
             return
         }
-        out.push(found[i & 127])
+        out.push(found[i & (FOUND - 1)])
     }
 }
 
@@ -143,7 +157,7 @@ fn Shelf.find(mut s: Shelf, all: [u8], at: u64, end: u64, reach: u64, mut out: V
 fn Shelf.skip(mut s: Shelf, data: [u8], at: u64) {
     if at + 8 > data.len() { return }
     let word = std.bytes.load_u64_le(data, at)
-    for bytes in 2..5u64 { s.near[near_slot(word, bytes)] = at.to_u32() }
+    for bytes in 2..5u64 { s.near[near_slot(word, bytes, s.near_bits)] = at.to_u32() }
     if at & 3 == 0 && at + 16 <= data.len() { s.far[far_slot(word, std.bytes.load_u64_le(data, at + 8), s.far_bits)] = at.to_u32() }
     let hash = mixed(word, SHELF_WIDTH)
     let row = (hash >> (64 - s.bits)) * SHELF_WAYS
@@ -174,7 +188,7 @@ priv fn Shelf.find_last(mut s: Shelf, data: [u8], at: u64, end: u64, reach: u64,
     if limit >= 4 {
         let word = std.bytes.load_u32_le(data, at).to_u64()
         for bytes in 2..5u64 {
-            let back = s.near[near_slot(word, bytes)].to_u64()
+            let back = s.near[near_slot(word, bytes, s.near_bits)].to_u64()
             let distance = at - back
             if distance - 1 >= reach { continue }
             let len = brotli_encode.matches.common(data, back, at, limit)

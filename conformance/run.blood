@@ -20,6 +20,7 @@ pub fn run_case(mut lab: Lab, c: Case) needs { std.sys.Fs, std.sys.Process } fai
             let t = std.tape.fresh(seed * 4 + match size { .Tiny => 0, .Small => 1, .Medium => 2, .Large => 3 })
             let s = draw_sample(mut t, size, true)
             let e = encode(s.input, s.dict, s.options, s.calls)
+            check_slices(s.input, s.dict, s.options, s.calls, e.stream) catch { Failed { why } => fail Failed { why: "$why; ${describe(s)}" } }
             check_encoded(lab, e, s.input, s.dict, s.options.window_log) catch { Failed { why } => fail Failed { why: "$why; ${describe(s)}" } }
         }
         .Memory { options, dict, warm_up, more } => check_memory(options, dict, warm_up, more)?
@@ -49,6 +50,7 @@ priv fn run_encode(mut lab: Lab, work: Encode) needs { std.sys.Fs, std.sys.Proce
     let input = load_input(mut lab, work.input)?
     let dict: Vec<u8> = if work.dict is .Some(source) { load_input(mut lab, source)? } else { [] }
     let e = encode(input, dict, work.options, work.calls)
+    check_slices(input, dict, work.options, work.calls, e.stream)?
     let size = e.stream.len()
     match work.size {
         .Any => {}
@@ -112,6 +114,19 @@ priv fn encode(input: [u8], dict: [u8], options: brotli_encode.EncodeOptions, ca
     e.finish(mut piece)
     stream.push_bytes(piece)
     Encoded { stream, flushes }
+}
+
+/// Compresses all of `input` to slices that are as long as `stream`, longer and shorter. It has to be the same.
+priv fn check_slices(input: [u8], dict: [u8], options: brotli_encode.EncodeOptions, calls: Calls, stream: [u8]) fails { Failed } {
+    if calls is .Whole && dict.is_empty() {
+        for room in [stream.len(), stream.len() + input.len() + 64] {
+            let out: Vec<u8> = Vec.filled(room, 0u8)
+            let size = brotli_encode.compress_to_slice(input, options, mut out.view_of_mut()) ?? 0
+            if size != stream.len() || out.view_of()[0..size] != stream { fail Failed { why: "$size other bytes in a slice of $room" } }
+        }
+        let out: Vec<u8> = Vec.filled(stream.len() - 1, 0u8)
+        if brotli_encode.compress_to_slice(input, options, mut out.view_of_mut()) is .Some(size) { fail Failed { why: "$size bytes in a slice of one less" } }
+    }
 }
 
 /// `stream`, which stops after a flush, with an empty last meta-block to end it.

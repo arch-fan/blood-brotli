@@ -17,10 +17,7 @@ priv shareable extern service Lend {
 
 @c_fn("blood_brotli_compress")
 priv fn compress_lent(input: [u8], mut output: [u8], quality: i32, lgwin: i32) -> u64 {
-    let out: Vec<u8> = []
-    let size = brotli_encode.compress_with_options_into(input, options_of(quality, lgwin), mut out)
-    if size > output.len() { return 0 }
-    std.slice.copy_from(mut output[0..size], out)
+    brotli_encode.compress_to_slice(input, options_of(quality, lgwin), mut output) ?? 0
 }
 
 @c_fn("blood_brotli_step")

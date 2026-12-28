@@ -2,9 +2,10 @@
 namespace brotli_encode.bits
 
 /// How many whole bytes wait in memory that stays in the cache before they go to the output.
-priv const ROOM: u64 = 1 << 14
-/// What the loops that check for room once for several symbols may write until the next check.
-priv const SLACK: u64 = 1 << 12
+priv const ROOM: u64 = 1 << 9
+/// What the loops that check for room once for several symbols may write until the next check: the most is a code for 704
+/// symbols.
+priv const SLACK: u64 = (1 << 10) - 8
 
 /// Where the next bits go. Loops keep a copy of their own, which stays in registers.
 @derive(Copy)

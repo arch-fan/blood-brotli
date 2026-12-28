@@ -31,7 +31,7 @@ priv const COPY_MOST: u64 = (1 << 17) - 1
 
 /// Room for the copies of `n` positions.
 fn Copies.new(n: u64) -> Copies {
-    Copies { from: 0, counts: Vec.with_capacity(n), before: [], list: Vec.with_capacity(n * 12 * COPY_BYTES + 2), bytes: [0u8; 1024] }
+    Copies { from: 0, counts: Vec.with_capacity(n), before: [], list: Vec.with_capacity(n * 3 * COPY_BYTES + 2), bytes: [0u8; 1024] }
 }
 
 /// The length of copy `k`, its distance, and the length of its word.
@@ -246,7 +246,6 @@ priv fn Start.from_now(s: Start, i: u64) -> i64 {
     s.cost + INSERT_EXTRA[insert_code(i - s.at.to_u64())].to_i64() * BIT.to_i64()
 }
 
-priv const STARTS: u64 = 5
 /// How much more than literals a path may cost and still go on: a distance that is worth it later
 /// may take this many bits to write for the first time.
 priv const SLACK: u32 = 20 * BIT
@@ -257,9 +256,11 @@ struct Path {
     nodes: Vec<Node>
     // The node with the last command up to each position that set a new distance.
     changed: Vec<u32>
-    // The best places to start a command, the best one first.
+    // The best places to start a command, the best one first: up to `most`, that cost up to `margin` more than that.
     starts: [Start; 8]
     count: u64
+    most: u64
+    margin: i64
     // How long the copies from the recent distances of each start are, and the longest.
     same: [u64; 128]
     longest: [u64; 8]
@@ -277,7 +278,8 @@ priv fn Path.reach(mut p: Path, i: u64, literals: u32, recent: [u32; 4]) {
         p.changed[i] = if sets { i.to_u32() } else { p.changed[i - node.length()] }
     }
     let start = Start { at: i.to_u32(), cost: price.to_i64() - literals.to_i64(), recent: [0u32; 4] }
-    if p.count == STARTS && p.starts[STARTS - 1].from_now(i) < start.cost { return }
+    if p.count > 0 && p.starts[0].from_now(i) + p.margin < start.cost { return }
+    if p.count == p.most && p.starts[p.most - 1].from_now(i) < start.cost { return }
     let from = p.changed[i].to_u64()
     let known: u64 = 0
     while known < 4 && from > 0 {
@@ -295,7 +297,7 @@ priv fn Path.reach(mut p: Path, i: u64, literals: u32, recent: [u32; 4]) {
         break
     }
     if slot == p.count {
-        if slot == STARTS { slot -= 1 } else { p.count += 1 }
+        if slot == p.most { slot -= 1 } else { p.count += 1 }
     }
     while slot > 0 && p.starts[slot - 1].from_now(i) >= start.cost {
         p.starts[slot] = p.starts[slot - 1]
@@ -305,13 +307,15 @@ priv fn Path.reach(mut p: Path, i: u64, literals: u32, recent: [u32; 4]) {
 }
 
 /// For up to `n` positions.
-fn Path.new(n: u64) -> Path {
+fn Path.new(n: u64, how: Settings) -> Path {
     Path {
         costs: Vec.filled(n + 1, NEVER)
         nodes: Vec.filled(n + 1, Node { insert: 0, copy: 0, code: 0, distance: 0 })
         changed: Vec.filled(n + 1, 0u32)
         starts: [Start { at: 0, cost: 0, recent: [0u32; 4] }; 8]
         count: 0
+        most: how.starts
+        margin: (how.margin * BIT).to_i64()
         same: [0u64; 128]
         longest: [0u64; 8]
         codes: [0u64; 8]
@@ -327,6 +331,25 @@ priv fn row_at(rows: Vec<(u32, u32)>, mut cursor: u64, i: u64) -> u64 {
 
 /// Where the chunk that starts at `from` ends.
 priv fn chunk_end(from: u64, to: u64) -> u64 { if to - from <= CHUNK + CHUNK / 4 { to } else { from + CHUNK } }
+
+/// The same, when each one is read on its own: the last two are as long as each other, for the longest one says how much
+/// memory they all take.
+priv fn even_end(from: u64, to: u64) -> u64 {
+    let end = chunk_end(from, to)
+    if end < to && to - from <= 2 * CHUNK { from + (to - from) / 2 } else { end }
+}
+
+/// How long the longest one of those is.
+priv fn longest_even(from: u64, to: u64) -> u64 {
+    let longest: u64 = 0
+    let at = from
+    while at < to {
+        let end = even_end(at, to)
+        longest = std.num.max(longest, end - at)
+        at = end
+    }
+    longest
+}
 
 /// Appends the cheapest commands for `data[from..to]`. `recent` holds the last distances before it,
 /// and is updated.
@@ -429,9 +452,25 @@ priv fn Path.parse_chunk(
 
 /// Offers a way to each position from `i + first` to `i + last`: `node`, with the copy that
 /// gets there, at one cost for all of them.
-@inline
+@inline(always)
 @overflow(wrap)
 priv fn Path.offer(mut p: Path, i: u64, first: u64, last: u64, cost: u32, node: Node) {
+    if first < last {
+        p.offer_many(i, first, last, cost, node)
+        return
+    }
+    // Mostly it is only one.
+    let at = i + first
+    if cost < p.costs[at] {
+        p.costs[at] = cost
+        p.nodes[at] = Node { copy: first.to_u32(), ..node }
+    }
+}
+
+/// [[Path.offer]] for more than one position.
+@inline(never)
+@overflow(wrap)
+priv fn Path.offer_many(mut p: Path, i: u64, first: u64, last: u64, cost: u32, node: Node) {
     let at = i + first
     let end = i + last + 1
     while at + 8 <= end {
@@ -575,8 +614,8 @@ priv fn step(
                 node.distance = (s.recent[RECENT[j]].to_i64() + RECENT_ADDS[j].to_i64()).to_u32()
                 let l = if len >= how.long_copy { len } else { done + 1 }
                 while l <= len {
-                    let copy = copy_code(l)
-                    let end = std.num.min(len, COPY_BASE[copy + 1].to_u64() - 1)
+                    let (copy, last_one) = copy_span(l)
+                    let end = std.num.min(len, last_one)
                     let implied = j == 0 && insert < 8 * 24 && copy < 16
                     let cost = base + pairs[insert + copy + if j == 0 { 576 } else { 0 }]
                     if !implied { cost += distance[(std.num.min(l, 5) - 2) * alphabet + j] }
@@ -604,8 +643,8 @@ priv fn step(
             node.insert = (i - start).to_u32() | (word.to_u32() << 26)
             while l <= len {
                 let written = if word > 0 { word } else { l }
-                let copy = copy_code(written)
-                let end = if word > 0 { l } else { std.num.min(len, COPY_BASE[copy + 1].to_u64() - 1) }
+                let (copy, last_one) = copy_span(written)
+                let end = if word > 0 { l } else { std.num.min(len, last_one) }
                 let cost = far_cost + distance[(std.num.min(written, 5) - 2) * alphabet + symbol] + pairs[insert + copy]
                 p.offer(i, l, end, cost, node)
                 l = end + 1

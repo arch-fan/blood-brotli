@@ -15,10 +15,19 @@ priv enum Division {
 }
 
 priv struct Settings {
-    /// The most data in a meta-block.
+    /// The most data in a meta-block,
     block: u64
-    /// The largest distance.
+    /// or in those of data that is given whole, if that is more: it takes no more memory, because there is
+    /// no copy of it.
+    whole: u64 = 0
+    /// or in those that come after data that is given whole and took less than a fifth: they have few literals to make
+    /// codes for.
+    long: u64 = 0
+    /// The largest distance,
     reach: u64 = FARTHEST
+    /// and the largest one when the data has to be kept in memory for it, which takes more than all the rest at the lowest
+    /// levels.
+    near: u64 = FARTHEST
     division: Division = .Quick
 
     // [[GIVEN]] take the best copy at each position, by a table of 2^bits hashes of `width` bytes
@@ -49,18 +58,18 @@ priv struct Settings {
 }
 
 priv const LEVELS: [Settings; 12] = [
-    Settings { block: 3 << 15, reach: (1 << 17) - 16 }
-    Settings { block: 1 << 15, reach: (1 << 18) - 16 }
-    Settings { block: 1 << 15 }
-    Settings { block: 1 << 15 }
-    Settings { block: 1 << 17 }
-    Settings { block: 1 << 17 }
-    Settings { block: 1 << 17 }
-    Settings { block: 1 << 17 }
-    Settings { block: 1 << 17 }
-    Settings { block: 1 << 17 }
-    Settings { block: 1 << 17, division: .Good, rounds: 1, depth: 16, long_copy: 150, starts: 2, margin: 2 }
-    Settings { block: 1 << 20, division: .Best, rounds: 2, depth: 64, long_copy: 325, starts: 5, margin: 16 }
+    Settings { block: 11 << 12, whole: 3 << 15, long: 6 << 15, reach: (1 << 18) - 16, near: (1 << 15) - 16 }
+    Settings { block: 1 << 15, whole: 2 << 15, reach: (1 << 18) - 16, near: (1 << 15) - 16 }
+    Settings { block: 1 << 16 }
+    Settings { block: 1 << 16 }
+    Settings { block: 1 << 18 }
+    Settings { block: 1 << 18 }
+    Settings { block: 1 << 18 }
+    Settings { block: 1 << 18 }
+    Settings { block: 1 << 18 }
+    Settings { block: 1 << 18 }
+    Settings { block: 1 << 18, division: .Good, rounds: 1, depth: 16, long_copy: 150, starts: 2, margin: 2 }
+    Settings { block: 1 << 19, whole: 1 << 20, division: .Best, rounds: 2, depth: 64, long_copy: 325, starts: 5, margin: 16 }
 ]
 
 /// What levels up to 9 do with a dictionary from the caller.

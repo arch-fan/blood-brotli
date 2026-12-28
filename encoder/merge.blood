@@ -28,12 +28,7 @@ fn Merger.clear(mut m: Merger) {
 
 /// How many bits of `x` are 1.
 @inline(always)
-@overflow(wrap)
-priv fn ones(x: u64) -> u32 {
-    let pairs = x - ((x >> 1) & 0x5555_5555_5555_5555)
-    let fours = (pairs & 0x3333_3333_3333_3333) + ((pairs >> 2) & 0x3333_3333_3333_3333)
-    ((((fours + (fours >> 4)) & 0x0f0f_0f0f_0f0f_0f0f) * 0x0101_0101_0101_0101) >> 56).to_u32()
-}
+priv fn ones(x: u64) -> u32 { x.popcount().to_u32() }
 
 /// Adds a histogram with these 256 counts, unless they are all 0. Returns whether it did.
 @overflow(wrap)
@@ -63,27 +58,37 @@ fn Merger.push(mut m: Merger, counts: [u32]) -> bool {
     true
 }
 
-/// About how many bits, times 2^8, joining the two adds: negative when it saves.
-@inline(always)
+/// Sets each number of `added` from `from` on to about how many bits, times 2^8, joining `a` to that one of
+/// `some` adds: negative when it saves. Skips those that are [[NEVER]].
+@inline(never)
 @overflow(wrap)
-priv fn Merger.added(m: Merger, a: u64, b: u64) -> i32 {
+priv fn Merger.compare(m: Merger, a: u64, some: [u32], from: u64, mut added: [i32]) {
     let one = m.counts.view_of()[a * 256..a * 256 + 256]
-    let two = m.counts.view_of()[b * 256..b * 256 + 256]
-    if one.len() < 256 || two.len() < 256 { return 0 }
-    let bits = lost(m.totals[a], m.totals[b])
-    let shared: u64 = 0
-    for part in 0..4u64 {
-        let both = m.seen[a * 4 + part] & m.seen[b * 4 + part]
-        while both != 0 {
-            let s = (part * 64 + both.trailing_zeros()) & 255
-            both &= both - 1
-            bits -= lost(one[s], two[s])
-            shared += 1
+    let own = m.seen.view_of()[a * 4..a * 4 + 4]
+    if one.len() < 256 || own.len() < 4 || added.len() < some.len() { return }
+    let (total, weight, present) = (m.totals[a], m.weights[a], m.present[a].to_u64())
+    let known = code_bits(present)
+    for i in from..some.len() {
+        if some[i] == NEVER { continue }
+        let b = some[i].to_u64()
+        let two = m.counts.view_of()[b * 256..b * 256 + 256]
+        let other = m.seen.view_of()[b * 4..b * 4 + 4]
+        if two.len() < 256 || other.len() < 4 { return }
+        let bits = lost(total, m.totals[b])
+        let shared: u64 = 0
+        for part in 0..4u64 {
+            let both = own[part] & other[part]
+            shared += both.popcount()
+            while both != 0 {
+                let s = part * 64 + both.trailing_zeros()
+                both &= both - 1
+                bits -= lost(one[s & 255], two[s & 255])
+            }
         }
+        let y = m.present[b].to_u64()
+        let codes = code_bits(present + y - shared) - known - code_bits(y)
+        added[i] = ((bits + (codes << 16) - lost(weight, m.weights[b]) / 2).to_i64() >> 8).to_i32()
     }
-    let (x, y) = (m.present[a].to_u64(), m.present[b].to_u64())
-    let codes = code_bits(x + y - shared) - code_bits(x) - code_bits(y)
-    ((bits + (codes << 16) - lost(m.weights[a], m.weights[b]) / 2).to_i64() >> 8).to_i32()
 }
 
 /// Joins `b` to `a`.
@@ -115,9 +120,12 @@ fn Merger.join(mut m: Merger, mut some: Vec<u32>, most: u64) {
     let added: Vec<i32> = Vec.filled(n * n, std.i32.MAX)
     let best: Vec<u64> = Vec.filled(n, 0u64)
     for a in 0..n {
-        for b in a + 1..n { added[a * n + b] = m.added(some[a].to_u64(), some[b].to_u64()) }
-        best[a] = least_in(added.view_of()[a * n..(a + 1) * n])
+        let row = added.slice_mut(a * n, (a + 1) * n)
+        m.compare(some[a].to_u64(), some, a + 1, mut row)
+        best[a] = least_in(row)
     }
+    // That of the last one joined to others.
+    let row: Vec<i32> = Vec.filled(n, std.i32.MAX)
     let left = n
     while left > 1 {
         let a: u64 = 0
@@ -127,11 +135,12 @@ fn Merger.join(mut m: Merger, mut some: Vec<u32>, most: u64) {
         m.absorb(some[a].to_u64(), some[b].to_u64())
         some[b] = NEVER
         left -= 1
+        m.compare(some[a].to_u64(), some, 0, mut row)
         for i in 0..n {
             if some[i] == NEVER || i == a { continue }
             if i < b { added[i * n + b] = std.i32.MAX }
             let pair = if i < a { i * n + a } else { a * n + i }
-            added[pair] = m.added(some[a].to_u64(), some[i].to_u64())
+            added[pair] = row[i]
             if i > a {
                 if best[i] == b { best[i] = least_in(added.view_of()[i * n..(i + 1) * n]) }
             } else if best[i] == a || best[i] == b {
