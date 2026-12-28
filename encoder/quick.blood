@@ -13,8 +13,9 @@ struct Quick {
     tags: Vec<u8>
     /// How many bytes the largest meta-block that there is room for has.
     most: u64
-    /// The ops, and from `literals` on, all the literals, one after another.
+    /// The ops, up to `ops` and some more for the last bytes, and from `literals` on, all the literals, one after another.
     room: Vec<u8>
+    ops: u64
     literals: u64
     /// The two bytes before the literals of each op, the last one first.
     before: Vec<u16>
@@ -34,10 +35,11 @@ fn Quick.new(level: u64, size: u64, most: u64) -> Quick {
         level
         how
         bits
-        slab: Vec.filled(if some { TABLE + (how.ways << bits) } else { 0 }, 0u32)
+        slab: Vec.filled(if some { std.num.max(TABLE + (how.ways << bits) + if how.short > 0 { 1 << short_bits(how, bits) } else { 0 }, OPS_ROOM) } else { 0 }, 0u32)
         tags: Vec.filled(if some && how.ways >= 16 { how.ways << bits } else { 0 }, 0u8)
         most: 0
         room: []
+        ops: 0
         literals: 0
         before: []
         rich: Rich.new()
@@ -49,16 +51,26 @@ fn Quick.new(level: u64, size: u64, most: u64) -> Quick {
     out
 }
 
+/// Ops mostly are for more bytes than this. If they are not, there is no room for all those of a meta-block, and it ends
+/// before.
+priv const OP_LEAST: u64 = 8
+/// Little data may have some more.
+priv const FEW_OPS: u64 = 64
+/// How many there may be for the last bytes, where [[Quick.find]] doesn't look.
+priv const LAST_OPS: u64 = 32
+
 /// Makes room for meta-blocks of up to `most` bytes.
 priv fn Quick.fit(mut q: Quick, most: u64) {
     // First without what there was, which has nothing for later.
     q.room = []
     q.before = []
     q.most = most
-    // No op is for less than four bytes, except for the last one.
-    q.literals = (most / 4 + 2) * OP_BYTES
+    q.ops = most / OP_LEAST + FEW_OPS
+    // All but the last one copy two bytes at least.
+    let ops = std.num.min(q.ops + LAST_OPS, most / 2 + 1)
+    q.literals = ops * OP_BYTES
     q.room = Vec.filled(q.literals + most + 32, 0u8)
-    if q.how.worth > 0 { q.before = Vec.filled(most / 4 + 4, 0u16) }
+    if q.how.worth > 0 { q.before = Vec.filled(ops, 0u16) }
 }
 
 /// Follows the data when its first `by` bytes go.
@@ -66,8 +78,11 @@ fn Quick.shift(mut q: Quick, by: u64) {
     let gone = by.to_u32()
     // It may be far behind, if all since then was stored.
     q.next = std.num.max(q.next, by + 1) - by
-    let table = q.slab.slice_mut(TABLE, q.slab.len())
-    for p in mut table { p = if p > gone { p - gone } else { 0 } }
+    // With fewer ways, all are marks.
+    let marks = if q.how.ways < 16 { TABLE } else { short_place(q.how, q.bits) }
+    let positions = q.slab.slice_mut(TABLE, marks)
+    for p in mut positions { p = if p > gone { p - gone } else { 0 } }
+    move_marks(mut q.slab.slice_mut(marks, q.slab.len()), by)
 }
 
 priv fn Quick.find(mut q: Quick, data: [u8], reach: u64, mut run: Run) {
@@ -77,54 +92,58 @@ priv fn Quick.find(mut q: Quick, data: [u8], reach: u64, mut run: Run) {
     let before = q.before.view_of_mut()
     let room = q.room.view_of_mut()
     if level == 1 {
-        swift_ops(data, reach, bits, mut slab, mut room, mut run)
-    } else if bits == q.how.bits {
-        if level == 2 {
-            search_2(data, reach, mut slab, mut tags, mut before, mut room, mut run)
-        } else if level == 3 {
-            search_3(data, reach, mut slab, mut tags, mut before, mut room, mut run)
-        } else if level == 4 {
-            search_4(data, reach, mut slab, mut tags, mut before, mut room, mut run)
-        } else if level == 5 {
-            search_5(data, reach, mut slab, mut tags, mut before, mut room, mut run)
-        } else if level == 6 {
-            search_6(data, reach, mut slab, mut tags, mut before, mut room, mut run)
-        } else if level == 8 {
-            search_8(data, reach, mut slab, mut tags, mut before, mut room, mut run)
-        } else if level == 9 {
-            search_9(data, reach, mut slab, mut tags, mut before, mut room, mut run)
-        } else {
-            search_7(data, reach, mut slab, mut tags, mut before, mut room, mut run)
-        }
+        if bits == q.how.bits { swift_most(data, reach, mut slab, mut room, mut run) } else { swift_less(data, reach, bits, mut slab, mut room, mut run) }
+    } else if level == 2 {
+        search_2(data, reach, bits, mut slab, mut tags, mut before, mut room, mut run)
+    } else if level == 3 {
+        search_3(data, reach, bits, mut slab, mut tags, mut before, mut room, mut run)
+    } else if level == 4 {
+        search_4(data, reach, bits, mut slab, mut tags, mut before, mut room, mut run)
+    } else if level == 5 {
+        search_5(data, reach, bits, mut slab, mut tags, mut before, mut room, mut run)
+    } else if level == 6 {
+        search_6(data, reach, bits, mut slab, mut tags, mut before, mut room, mut run)
+    } else if level == 9 {
+        search_9(data, reach, bits, mut slab, mut tags, mut before, mut room, mut run)
     } else {
-        if level == 2 {
-            search_2_less(data, reach, bits, mut slab, mut tags, mut before, mut room, mut run)
-        } else if level == 3 {
-            search_3_less(data, reach, bits, mut slab, mut tags, mut before, mut room, mut run)
-        } else if level == 4 {
-            search_4_less(data, reach, bits, mut slab, mut tags, mut before, mut room, mut run)
-        } else if level == 5 {
-            search_5_less(data, reach, bits, mut slab, mut tags, mut before, mut room, mut run)
-        } else if level == 6 {
-            search_6_less(data, reach, bits, mut slab, mut tags, mut before, mut room, mut run)
-        } else if level == 8 {
-            search_8_less(data, reach, bits, mut slab, mut tags, mut before, mut room, mut run)
-        } else if level == 9 {
-            search_9_less(data, reach, bits, mut slab, mut tags, mut before, mut room, mut run)
-        } else {
-            search_7_less(data, reach, bits, mut slab, mut tags, mut before, mut room, mut run)
-        }
+        search_7(data, reach, bits, q.how.tries, mut slab, mut tags, mut before, mut room, mut run)
     }
 }
 
 /// Writes `data[from..to]`, after what came before it, or returns false if that can't make it shorter.
-@overflow(wrap)
 fn Quick.put(mut q: Quick, data: [u8], from: u64, to: u64, reach: u64, lost: u64, last: bool, mut recent: [u32; 4], mut w: brotli_encode.bits.Writer) -> bool {
     if to - from > q.most { q.fit(to - from) }
-    let run = Run { at: from, lost, ops: 0, literals: q.literals, recent, tried: q.tried, useful: q.useful }
-    q.catch_up(data[0..to], from)
-    q.find(data[0..to], reach, mut run)
-    q.find_last(data[0..to], reach, mut run)
+    // The searches start at 1.
+    if from == 0 && q.how.ways < 16 && to >= 8 {
+        remember(std.bytes.load_u64_le(data, 0), 0, q.how, q.bits, mut q.slab.view_of_mut(), mut q.tags.view_of_mut())
+    }
+    let at = from
+    while at < to {
+        let next = q.put_some(data[0..to], at, reach, lost, last, mut recent, mut w)
+        if next == at {
+            if at == from { return false }
+            put_stored(data[at..to], last, mut w)
+            return true
+        }
+        at = next
+    }
+    true
+}
+
+/// Writes a meta-block for `data[from..]`, or for less if there is no room for its ops, and returns where it ends. It writes
+/// nothing if that can't make it shorter.
+@overflow(wrap)
+priv fn Quick.put_some(mut q: Quick, data: [u8], from: u64, reach: u64, lost: u64, last: bool, mut recent: [u32; 4], mut w: brotli_encode.bits.Writer) -> u64 {
+    let to = data.len()
+    let run = Run { at: from, lost, ops: 0, most: q.ops, literals: q.literals, recent, tried: q.tried, useful: q.useful }
+    q.catch_up(data, from)
+    q.find(data, reach, mut run)
+    if run.ops >= q.ops && run.at + 4 * MARGIN < to {
+        to = run.at
+        q.next = to
+    } else {
+        q.find_last(data, reach, mut run)
+    }
     let rest = to - run.at
     if rest > 0 {
         if q.how.worth > 0 { q.before[run.ops] = two_before(data, run.at) }
@@ -133,25 +152,27 @@ fn Quick.put(mut q: Quick, data: [u8], from: u64, to: u64, reach: u64, lost: u64
         let op = Op.rest(rest)
         op.keep(mut q.room.view_of_mut(), run.ops)
         run.ops += 1
-        q.slab[OPS_SEEN + op.command()] += 1
+        q.slab[OPS_COMMANDS + op.command()] += 1
     }
     q.tried = run.tried
     q.useful = run.useful
-    recent = run.recent
     let slab = q.slab.view_of_mut()
     let ops = q.room.view_of()[0..run.ops * OP_BYTES]
     let literals = q.room.view_of()[q.literals..]
     let taken = run.literals - q.literals
-    if taken * 100 >= (to - from) * 99 && is_noise(literals[0..taken]) {
-        forget_ops(mut slab)
-        return false
+    // Telling whether it is, all along, is only worth it where there is time for what comes then.
+    if taken * 100 >= (to - from) * 99 && if q.level > 8 { is_noise_all_along(literals[0..taken]) } else { is_noise(literals[0..taken]) } {
+        forget_ops(ops, mut slab)
+        return from
     }
+    recent = run.recent
+    let ending = last && to == data.len()
     if q.how.worth > 0 {
-        q.rich.put(to - from, last, ops, q.before, literals, taken, q.how, mut slab, mut w)
+        q.rich.put(to - from, ending, ops, q.before, literals, taken, q.how, mut slab, mut w)
     } else {
-        put_ops(to - from, last, ops, literals, taken, mut slab, mut w)
+        put_ops(to - from, ending, ops, literals, taken, q.level < 3, mut slab, mut w)
     }
-    true
+    to
 }
 
 /// Puts the positions before `at` that were too near the end of the data in the table.
@@ -168,26 +189,57 @@ priv fn Quick.catch_up(mut q: Quick, data: [u8], at: u64) {
 priv fn Quick.look_last(q: Quick, data: [u8], at: u64, reach: u64, recent: [u32; 4], least: u64) -> u64 {
     let best = least
     let limit = data.len() - at
+    let start = std.bytes.load_u16_le(data, at)
     for k in 0..q.how.recents {
-        let distance = recent[k].to_u64()
-        if distance > at { continue }
+        let distance = near_distance(recent, k)
+        if distance - 1 >= std.num.min(at, reach) || std.bytes.load_u16_le(data, at - distance) != start { continue }
         let len = brotli_encode.matches.common(data, at - distance, at, limit)
-        if len >= 4 { best = std.num.max(best, rated(len * 110 + 1965 - NEAR_LOSES[k].to_u64(), distance)) }
+        if len > 2 || len == 2 && k == 0 { best = std.num.max(best, rated(len * 110 + 1965 - NEAR_LOSES[k].to_u64(), distance)) }
     }
     if limit < 8 { return best }
     let hash = mixed(std.bytes.load_u64_le(data, at), q.how.width)
     let row = (hash >> (64 - q.bits)) * q.how.ways
     let mask: u64 = (1 << q.how.ways) - 1
+    // With fewer ways, there are marks.
+    let mark = if q.how.ways >= 16 { at.to_u32() } else { marked(at, hash, 64 - q.bits) }
     if q.how.ways >= 16 { mask = same_tags(q.tags, row, (hash >> (56 - q.bits)) & 255, q.how.ways) & (0 - 2) }
     while mask != 0 {
-        let back = q.slab[TABLE + row + mask.trailing_zeros()].to_u64()
+        let distance = (mark - q.slab[TABLE + row + mask.trailing_zeros()]).to_u64()
         mask &= mask - 1
-        let distance = at - back
-        if distance - 1 >= reach { continue }
-        let len = brotli_encode.matches.common(data, back, at, limit)
+        if distance - 1 >= reach || distance > at { continue }
+        let len = brotli_encode.matches.common(data, at - distance, at, limit)
         if len >= 4 { best = std.num.max(best, rated(worth_of(len, distance), distance)) }
     }
     best
+}
+
+/// The first position from `at` on where [[Quick.look_last]] may find something, or a word if `words`. Those before it go in the
+/// table. The levels that look at more of them don't skip any.
+@overflow(wrap)
+priv fn Quick.skip_last(mut q: Quick, data: [u8], at: u64, reach: u64, last: u64, words: bool) -> u64 {
+    q.catch_up(data, at)
+    // The search before may have put some more there.
+    if q.how.recents > 1 || q.next > at { return at }
+    let (ways, shift) = (q.how.ways, 64 - q.bits)
+    let most = if words { std.num.min(q.how.words, data.len()) } else { 0 }
+    let slab = q.slab.view_of_mut()
+    let here = at
+    while here + 8 <= data.len() {
+        let near = std.num.min(here, reach)
+        if here < most && may_be_word(data, here, false) { break }
+        let text = std.bytes.load_u64_le(data, here)
+        if last - 1 < near && std.bytes.load_u16_le(data, here - last).to_u64() == text & 0xffff { break }
+        let hash = mixed(text, 5)
+        let mark = marked(here, hash, shift)
+        let slot = TABLE + (hash >> shift) * ways
+        if (mark - slab[slot]).to_u64() - 1 < near || (mark - slab[slot + ways - 1]).to_u64() - 1 < near { break }
+        slab[slot + ways - 1] = slab[slot]
+        slab[slot] = mark
+        here += 1
+    }
+    // The last ones wait for the data after them.
+    if here > at { q.next = here }
+    here
 }
 
 /// Finds the ops of the last bytes, where [[Quick.find]] doesn't look.
@@ -201,12 +253,13 @@ priv fn Quick.find_last(mut q: Quick, data: [u8], reach: u64, mut run: Run) {
     }
     let least = rated(LEAST_WORTH, 0)
     while at + 4 <= size {
-        q.catch_up(data, at)
+        at = q.skip_last(data, at, reach, run.recent[0].to_u64(), run.useful >= run.tried >> 5)
+        if at + 4 > size { break }
         let found = q.look_last(data, at, reach, run.recent, least)
         let spelled: u64 = 0
-        if found == least && at < q.how.words && may_be_word(data, at) && run.useful >= run.tried >> 5 {
+        if found == least && at < q.how.words && at + 8 <= size && may_be_word(data, at, q.how.all) && run.useful >= run.tried >> 5 {
             run.tried += 1
-            let (word, long) = look_word(data, at, std.num.min(at + run.lost, reach), least)
+            let (word, long) = look_word(data, at, std.num.min(at + run.lost, reach), q.how.spellings, least)
             if long > 0 {
                 run.useful += 1
                 found = word
@@ -240,18 +293,14 @@ priv fn Quick.find_last(mut q: Quick, data: [u8], reach: u64, mut run: Run) {
         take_many(data, run.at, insert, mut q.room.view_of_mut(), run.literals)
         run.literals += insert
         let far = distance.to_u32()
-        let code: u64 = 16
-        if q.how.recents > 1 {
-            if far == run.recent[3] { code = 3 }
-            if far == run.recent[2] { code = 2 }
-            if far == run.recent[1] { code = 1 }
-        }
-        if far == run.recent[0] { code = 0 }
+        let code = near_code(run.recent, distance)
+        // Level 1 only knows the last one.
+        if q.level == 1 && code > 0 { code = 16 }
         let op = Op.new(insert, if spelled > 0 { spelled >> 8 } else { len }, code == 0, if code < 16 { (code, 0, 0) } else { distance_symbol(distance) })
         op.keep(mut q.room.view_of_mut(), run.ops)
         run.ops += 1
-        q.slab[OPS_SEEN + op.command()] += 1
-        q.slab[OPS_FAR_SEEN + (op.far() & 63)] += 1
+        q.slab[OPS_COMMANDS + op.command()] += 1
+        q.slab[OPS_FARS + (op.far() & 63)] += 1
         if code > 0 && spelled == 0 { run.recent = [far, run.recent[0], run.recent[1], run.recent[2]] }
         at += len
         run.at = at

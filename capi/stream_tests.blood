@@ -40,10 +40,13 @@ test "what does not fit is kept until there is room" {
 }
 
 test "all at once is what compress writes" {
-    let s = Stream.new()
-    let out: Vec<u8> = []
-    run(mut s, FINISH, TEXT, 7, mut out)
-    assert out == brotli_encode.compress(TEXT)
+    // With less room than it may need, and with more.
+    for room in [7u64, 1000] {
+        let s = Stream.new()
+        let out: Vec<u8> = []
+        run(mut s, FINISH, TEXT, room, mut out)
+        assert out == brotli_encode.compress(TEXT)
+    }
 }
 
 test "nothing comes after the end" {

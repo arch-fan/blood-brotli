@@ -22,24 +22,36 @@ priv fn swift_longer(data: [u8], back: u64, at: u64) -> u64 {
     SWIFT_LEAST + 8 + brotli_encode.matches.common_after(data, back + SWIFT_LEAST + 8, at + SWIFT_LEAST + 8)
 }
 
-/// Where the last position of these five bytes is in the slab.
+/// Makes `at`, where the bytes of `word` are, a position that can be found.
 @inline(always)
 @overflow(wrap)
-priv fn swift_slot(word: u64, bits: u64) -> u64 { TABLE + (mixed(word, SWIFT_LEAST) >> (64 - bits)) }
+priv fn swift_remember(word: u64, at: u64, shift: u64, mut slab: [u32]) {
+    let mix = mixed(word, SWIFT_LEAST)
+    slab[TABLE + (mix >> shift)] = marked(at, mix, shift)
+}
+
+/// With as many hashes as the level has at most. As in [[search_ops]], what is known makes it faster.
+@inline(never)
+priv fn swift_most(data: [u8], reach: u64, mut slab: [u32], mut room: [u8], mut run: Run) { swift_ops(data, reach, SEARCHES[0].bits, mut slab, mut room, mut run) }
+
+@inline(never)
+priv fn swift_less(data: [u8], reach: u64, bits: u64, mut slab: [u32], mut room: [u8], mut run: Run) { swift_ops(data, reach, bits, mut slab, mut room, mut run) }
 
 /// As [[search_ops]].
-@inline(never)
+@inline(always)
 @overflow(wrap)
 priv fn swift_ops(data: [u8], reach: u64, bits: u64, mut slab: [u32], mut room: [u8], mut run: Run) {
     let size = data.len()
     if size < 4 * MARGIN || slab.len() < TABLE + (1 << bits) { return }
     let end = size - MARGIN
+    let shift = 64 - bits
     let last = run.recent[0].to_u64()
     let start = run.at
     let n = run.ops
     let taken = run.literals
+    let most = run.most
     let at = std.num.max(start, 1)
-    while at <= end {
+    while at <= end && n < most {
         // Looks at every position, and after 32 misses at every other one, and so on.
         let distance: u64 = 0
         let misses: u64 = 32
@@ -52,17 +64,19 @@ priv fn swift_ops(data: [u8], reach: u64, bits: u64, mut slab: [u32], mut room: 
             misses += 1
             if next > end { break }
             word = std.bytes.load_u64_le(data, next)
-            let slot = swift_slot(here, bits)
-            let seen_at = slab[slot].to_u64()
-            slab[slot] = at.to_u32()
+            let mix = mixed(here, SWIFT_LEAST)
+            let slot = TABLE + (mix >> shift)
+            let mark = marked(at, mix, shift)
+            let far = (mark - slab[slot]).to_u64()
+            slab[slot] = mark
             // Wraps to a very large one if there isn't so much before.
             let back = at - last
             if back <= end && swift_alike(std.bytes.load_u64_le(data, back), here) {
                 distance = last
                 break
             }
-            if swift_alike(std.bytes.load_u64_le(data, seen_at), here) && at - seen_at - 1 < reach {
-                distance = at - seen_at
+            if far - 1 < reach && far <= at && swift_alike(std.bytes.load_u64_le(data, at - far), here) {
+                distance = far
                 break
             }
         }
@@ -75,30 +89,32 @@ priv fn swift_ops(data: [u8], reach: u64, bits: u64, mut slab: [u32], mut room: 
         // Right after a copy there often is another one, from another distance.
         while true {
             let within = std.bytes.load_u64_le(data, at)
-            slab[swift_slot(within >> 8, bits)] = (at + 1).to_u32()
-            slab[swift_slot(within >> 16, bits)] = (at + 2).to_u32()
+            swift_remember(within >> 8, at + 1, shift, mut slab)
+            swift_remember(within >> 16, at + 2, shift, mut slab)
             let len = swift_length(data, at - distance, at)
             let op = Op.new(insert, len, distance == last, distance_symbol(distance))
             op.keep(mut room, n)
             n += 1
-            slab[OPS_SEEN + op.command()] += 1
-            slab[OPS_FAR_SEEN + (op.far() & 63)] += 1
+            slab[OPS_COMMANDS + op.command()] += 1
+            slab[OPS_FARS + (op.far() & 63)] += 1
             last = distance
             at += len
             start = at
-            if at > end { break }
+            if at > end || n >= most { break }
             let around = std.bytes.load_u64_le(data, at - 3)
-            slab[swift_slot(around, bits)] = (at - 3).to_u32()
-            slab[swift_slot(around >> 8, bits)] = (at - 2).to_u32()
-            slab[swift_slot(around >> 16, bits)] = (at - 1).to_u32()
-            let slot = swift_slot(around >> 24, bits)
-            let seen_at = slab[slot].to_u64()
-            slab[slot] = at.to_u32()
-            if !swift_alike(std.bytes.load_u64_le(data, seen_at), around >> 24) || at - seen_at - 1 >= reach {
+            swift_remember(around, at - 3, shift, mut slab)
+            swift_remember(around >> 8, at - 2, shift, mut slab)
+            swift_remember(around >> 16, at - 1, shift, mut slab)
+            let mix = mixed(around >> 24, SWIFT_LEAST)
+            let slot = TABLE + (mix >> shift)
+            let mark = marked(at, mix, shift)
+            let far = (mark - slab[slot]).to_u64()
+            slab[slot] = mark
+            if far - 1 >= reach || far > at || !swift_alike(std.bytes.load_u64_le(data, at - far), around >> 24) {
                 at += 1
                 break
             }
-            distance = at - seen_at
+            distance = far
             insert = 0
         }
     }

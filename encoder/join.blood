@@ -304,17 +304,18 @@ priv fn Histograms.compare(h: Histograms, a: u64, g: Histograms, rows: [u32], fr
         if rows[i] == NEVER { continue }
         let b = rows[i].to_u64()
         let other = g.seen.view_of()[b * words..(b + 1) * words]
+        let two = g.row(b)
         if other.len() < words { return }
         let bits: u64 = 0 - known - g.known[b]
         for c in 0..parts { bits += brotli_encode.cost.n_log2(totals[c].to_u64() + g.totals[b * parts + c].to_u64()) }
         let shared: u64 = 0
         for w in 0..words {
             let both = own[w] & other[w]
+            shared += both.popcount()
             while both != 0 {
                 let s = w * 64 + both.trailing_zeros()
                 both &= both - 1
-                bits -= lost(one[s], g.counts[b * size + s])
-                shared += 1
+                bits -= lost(one[s], two[s])
             }
         }
         bits += code_bits(present + g.present[b].to_u64() - shared) << 16
@@ -334,9 +335,13 @@ priv fn lost(a: u32, b: u32) -> u64 {
     let (x, y) = (a.to_u64(), b.to_u64())
     let both = x + y
     // All of them are in the table, mostly.
-    if both <= brotli_encode.cost.SIZE { return brotli_encode.cost.lost_few(x, y, both) }
-    brotli_encode.cost.n_log2(both) - brotli_encode.cost.n_log2(x) - brotli_encode.cost.n_log2(y)
+    if both <= brotli_encode.cost.SIZE { brotli_encode.cost.lost_few(x, y, both) } else { lost_many(x, y) }
 }
+
+/// [[lost]] for more than those in the table. Apart, to leave the registers to the loops that hardly need it.
+@inline(never)
+@overflow(wrap)
+priv fn lost_many(x: u64, y: u64) -> u64 { brotli_encode.cost.n_log2(x + y) - brotli_encode.cost.n_log2(x) - brotli_encode.cost.n_log2(y) }
 
 /// Joins `b` to `a`.
 @overflow(wrap)

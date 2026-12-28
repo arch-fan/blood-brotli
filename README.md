@@ -29,6 +29,9 @@ let small = brotli_encode.compress(data)
 let page = brotli_encode.compress_level(data, 5)
 let size = brotli_encode.compress_level_into(data, 5, mut out)
 
+// To memory that is there already: how many bytes it is, or `None` if they don't fit.
+let some = brotli_encode.compress_to_slice(data, brotli_encode.EncodeOptions { level: 5 }, mut room)
+
 // All the options.
 let big = brotli_encode.compress_with_options(data, brotli_encode.EncodeOptions { level: 9, window_log: 24 })
 ```
@@ -53,7 +56,8 @@ let patch = brotli_encode.compress_with_dict(new, dict)
 data so far can be decompressed. `finish` ends the stream and takes the encoder with it, so nothing can
 come after the end. The memory it takes depends on the level, the window and the
 dictionary, not on how long the stream is. If you know about how long it will be, say so in
-`size_hint`: short streams take less memory then.
+`size_hint`: short streams take less memory then. At levels 0 and 1, pieces of 64 KB or more don't copy
+from the ones before, which takes less time and memory, and a little more output.
 
 ```blood
 let e = brotli_encode.Encoder.with_options(brotli_encode.EncodeOptions { level: 5 })
@@ -63,6 +67,9 @@ e.flush(mut out)
 e.push("world", mut out)
 e.finish(mut out)
 ```
+
+`push_to_slice`, `flush_to_slice` and `finish_to_slice` do the same to memory that is there already, and only what
+doesn't fit goes to `out`: that takes less memory.
 
 With a dictionary, `Encoder.with_dict(options, dict)` keeps it. To use the same one for more streams, give
 each one a `dict.clone()`, which takes much less than making it again.
@@ -177,9 +184,14 @@ for all the files: for each one, the least of three runs or more, without what a
 the most that the process had for any of them. `mise run compare` measures all of it again, and
 `mise run readme-tables` writes these tables. Reserving the core needs Linux and root, so `sudo` asks for the password.
 
-Small inputs, where starting is most of the work, are the exception: Google's encoder can be faster with a few
-KB or less at levels 0 and 1, and with up to about 16 KB at level 10, and takes up to 0.2 MB less memory at
-levels 0 and 1.
+There are a few exceptions, all of them with single files. With small ones, where starting is most of the work, the process
+can take up to 0.3 MB more than Google's at levels 0 and 1, and up to 0.1 MB at level 3: they are the pages of the program
+and of the C library, for the encoder itself takes less. Google's output is a little smaller for about one file of every
+ten, and with a few hundred bytes or less its encoder can be faster at level 2. And at level 1, data that hardly gets shorter
+can take up to 12 % more memory if it comes in small pieces.
+
+At levels 0 and 1, the smaller the largest piece is, up to 16 KB, the less data the encoder keeps to copy from it. If there
+is memory to spare, larger pieces make a smaller output.
 
 ## Develop
 

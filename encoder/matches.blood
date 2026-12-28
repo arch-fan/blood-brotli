@@ -176,12 +176,23 @@ fn Tree.skip(mut t: Tree, data: [u8], at: u64, whole: bool) {
 /// in it while more may come: it only looks, and waits for `catch_up`.
 @overflow(wrap)
 priv fn Tree.place(mut t: Tree, data: [u8], at: u64, word: u32, limit: u64, best: u64, whole: bool, mut out: Vec<u64>) {
+    // Two copies of the same, so that the loop doesn't ask each time.
+    if whole || data.len() - at >= PLACE { t.enter(data, at, word, limit, best, true, mut out) } else { t.look_around(data, at, word, limit, best, mut out) }
+}
+
+/// [[Tree.place]] for a position that can't be in the tree yet.
+@inline(never)
+priv fn Tree.look_around(mut t: Tree, data: [u8], at: u64, word: u32, limit: u64, best: u64, mut out: Vec<u64>) { t.enter(data, at, word, limit, best, false, mut out) }
+
+/// What [[Tree.place]] does. `enters` is whether the position goes in the tree.
+@inline(always)
+@overflow(wrap)
+priv fn Tree.enter(mut t: Tree, data: [u8], at: u64, word: u32, limit: u64, best: u64, enters: bool, mut out: Vec<u64>) {
     let longest = best
     let slot = hash(word, t.hash_shift)
     let seen = t.last4[slot].to_u64()
     let room = data.len() - at
     let place = std.num.min(room, PLACE)
-    let enters = whole || room >= PLACE
     if enters {
         t.last4[slot] = at.to_u32() + 1
         t.next = at + 1
@@ -193,18 +204,21 @@ priv fn Tree.place(mut t: Tree, data: [u8], at: u64, word: u32, limit: u64, best
     let same_before: u64 = 0
     let same_after: u64 = 0
     let left = t.depth
+    let mask = t.mask
+    let farthest = std.num.min(t.window, mask)
+    let children = t.children.view_of_mut()
     while true {
         let distance = at + 1 - seen
-        if seen == 0 || distance > t.window || distance > t.mask || left == 0 {
+        if seen == 0 || distance > farthest || left == 0 {
             if enters {
-                t.children[before] = 0
-                t.children[after] = 0
+                children[before] = 0
+                children[after] = 0
             }
             return
         }
         left -= 1
         let other = seen - 1
-        let node = 2 * (other & t.mask)
+        let node = 2 * (other & mask)
         let same = std.num.min(same_before, same_after)
         same += common(data, other + same, at + same, place - same)
         if same >= longest || (same == place && limit > longest) {
@@ -218,21 +232,21 @@ priv fn Tree.place(mut t: Tree, data: [u8], at: u64, word: u32, limit: u64, best
         if same == place {
             // As good as equal: this position takes the other one's place.
             if enters {
-                t.children[before] = t.children[node]
-                t.children[after] = t.children[node + 1]
+                children[before] = children[node]
+                children[after] = children[node + 1]
             }
             return
         }
         if data[other + same] < data[at + same] {
             same_before = same
-            if enters { t.children[before] = seen.to_u32() }
+            if enters { children[before] = seen.to_u32() }
             before = node + 1
-            seen = t.children[before].to_u64()
+            seen = children[before].to_u64()
         } else {
             same_after = same
-            if enters { t.children[after] = seen.to_u32() }
+            if enters { children[after] = seen.to_u32() }
             after = node
-            seen = t.children[after].to_u64()
+            seen = children[after].to_u64()
         }
     }
 }

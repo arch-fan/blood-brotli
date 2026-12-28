@@ -98,13 +98,13 @@ fn Stream.step(mut s: Stream, operation: u32, input: [u8], mut output: [u8]) -> 
     if again { return .Some(Step { taken: 0, written }) }
     s.out.clear()
     s.at = 0
-    s.write(operation, input)
+    written += s.write(operation, input, mut output[written..])
     let more = s.give(mut output[written..])
     .Some(Step { taken: input.len(), written: written + more })
 }
 
-/// Puts in `out` what comes out of `operation`.
-priv fn Stream.write(mut s: Stream, operation: u32, input: [u8]) {
+/// Puts in `output` what comes out of `operation`, and what doesn't fit, in `out`. Returns how many bytes are in `output`.
+priv fn Stream.write(mut s: Stream, operation: u32, input: [u8], mut output: [u8]) -> u64 {
     if !s.begun {
         s.begun = true
         s.encoder = brotli_encode.Encoder.with_options(s.options)
@@ -113,26 +113,33 @@ priv fn Stream.write(mut s: Stream, operation: u32, input: [u8]) {
         s.ended = true
         if !s.fed {
             // This is all there is.
+            if output.len() >= max_size(input.len()) && brotli_encode.compress_to_slice(input, s.options, mut output) is .Some(size) {
+                s.total += size
+                return size
+            }
             let _ = brotli_encode.compress_with_options_into(input, s.options, mut s.out)
-            return
+            return 0
         }
     }
+    let size: u64 = 0
     if operation != METADATA && !input.is_empty() {
         s.fed = true
-        s.encoder.push(input, mut s.out)
+        size = s.encoder.push_to_slice(input, mut output, mut s.out)
     }
     match operation {
         PROCESS => ()
-        FINISH => std.mem.replace(mut s.encoder, brotli_encode.Encoder.new()).finish(mut s.out)
+        FINISH => { size += std.mem.replace(mut s.encoder, brotli_encode.Encoder.new()).finish_to_slice(mut output[size..], mut s.out) }
         _ => {
             s.fed = true
-            s.encoder.flush(mut s.out)
+            size += s.encoder.flush_to_slice(mut output[size..], mut s.out)
             if operation == METADATA {
                 s.metadata = true
                 push_metadata(input, mut s.out)
             }
         }
     }
+    s.total += size
+    size
 }
 
 /// Writes a block of metadata (RFC 7932, section 9.2), for a stream that is at the start of a byte.

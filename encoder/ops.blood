@@ -17,16 +17,15 @@ struct Op {
 priv const NO_FAR: u64 = 63
 
 /// Everything that writing looks up is in one block of memory, to have one address in a register
-/// and no checks. It starts with how often each command came,
-priv const OPS_SEEN: u64 = 0
-/// and then come their words,
-priv const OPS_WORDS: u64 = OPS_SEEN + (1 << 11)
-/// how often each distance symbol came, and their words,
-priv const OPS_FAR_SEEN: u64 = OPS_WORDS + (1 << 11)
-priv const OPS_FAR_WORDS: u64 = OPS_FAR_SEEN + 64
+/// and no checks. It starts with how often each command came and, once that is known, the word of each one,
+priv const OPS_COMMANDS: u64 = 0
+/// and then come the same for each distance symbol,
+priv const OPS_FARS: u64 = OPS_COMMANDS + FAST_COMMANDS
 /// and the words of the literals.
-priv const OPS_LITERALS: u64 = OPS_FAR_WORDS + 64
+priv const OPS_LITERALS: u64 = OPS_FARS + 64
 priv const OPS_SIZE: u64 = OPS_LITERALS + 256
+/// The block goes on for at least so much, to look up any [[Op.command]] without a check.
+priv const OPS_ROOM: u64 = OPS_COMMANDS + (1 << 11)
 
 /// The op for lengths under 2^20, with the distance `far` as [[distance_symbol]] says. `same` is
 /// whether that is the last distance.
@@ -98,45 +97,152 @@ priv fn symbol_places() -> [u16; 704] {
     out
 }
 
-/// Writes codes for the commands and distances that `slab` has counted, and sets their words.
-/// The counts go back to 0.
+/// Writes codes for the commands and distances that `slab` has counted, and leaves their words where the counts were.
 @overflow(wrap)
 priv fn put_ops_codes(mut slab: [u32], mut w: brotli_encode.bits.Writer) {
-    if slab.len() < OPS_SIZE { return }
+    if slab.len() < OPS_ROOM { return }
     // Eight symbols with the same insert are together in both.
-    let zeros = std.simd.u32x8.splat(0)
     let counts = [0u32; 704]
     for part in 0..COMMANDS / 8 {
-        let index = SYMBOL_PLACES[part * 8].to_u64() & 2040
-        std.simd.u32x8.store_slice(std.simd.u32x8.load_slice(slab, OPS_SEEN + index), mut counts, part * 8)
-        std.simd.u32x8.store_slice(zeros, mut slab, OPS_SEEN + index)
+        std.simd.u32x8.store_slice(std.simd.u32x8.load_slice(slab, OPS_COMMANDS + (SYMBOL_PLACES[part * 8].to_u64() & 2040)), mut counts, part * 8)
     }
     let symbols = [0u32; 704]
     put_code(counts, 15, mut w, mut symbols)
     for part in 0..COMMANDS / 8 {
-        std.simd.u32x8.store_slice(std.simd.u32x8.load_slice(symbols, part * 8), mut slab, OPS_WORDS + (SYMBOL_PLACES[part * 8].to_u64() & 2040))
+        std.simd.u32x8.store_slice(std.simd.u32x8.load_slice(symbols, part * 8), mut slab, OPS_COMMANDS + (SYMBOL_PLACES[part * 8].to_u64() & 2040))
     }
     let far = [0u32; 64]
-    for i in 0..NO_FAR {
-        far[i] = slab[OPS_FAR_SEEN + i]
-        slab[OPS_FAR_SEEN + i] = 0
-    }
-    slab[OPS_FAR_SEEN + NO_FAR] = 0
+    for i in 0..NO_FAR { far[i] = slab[OPS_FARS + i] }
     let words = [0u32; 64]
     put_code(far, 15, mut w, mut words)
-    for i in 0..NO_FAR { slab[OPS_FAR_WORDS + i] = words[i] }
+    words[NO_FAR] = 0
+    for i in 0..64u64 { slab[OPS_FARS + i] = words[i] }
 }
 
-/// Sets the counts back to 0.
-priv fn forget_ops(mut slab: [u32]) {
-    for i in OPS_SEEN..OPS_WORDS { slab[i] = 0 }
-    for i in OPS_FAR_SEEN..OPS_FAR_WORDS { slab[i] = 0 }
+/// So many ops have no more symbols than the simplest codes.
+priv const SIMPLE_OPS: u64 = 4
+
+/// Does what [[put_ops_codes]] does for `ops`, if they are [[SIMPLE_OPS]] at most.
+@overflow(wrap)
+priv fn put_simple_ops_codes(ops: [u8], mut slab: [u32], mut w: brotli_encode.bits.Writer) {
+    if slab.len() < OPS_ROOM { return }
+    let (commands, fars) = ([0u64; 4], [0u64; 4])
+    let (n, m) = (0u64, 0u64)
+    for i in 0..std.num.min(ops.len() / OP_BYTES, SIMPLE_OPS) {
+        let o = Op.nth(ops, i)
+        let (command, far) = (o.command(), o.far() & 63)
+        let count = slab[OPS_COMMANDS + command].to_u64()
+        if count > 0 {
+            commands[n] = (count << 16) | command_symbol((command >> 5) & 31, command & 31, command >= IMPLIED)
+            n += 1
+            slab[OPS_COMMANDS + command] = 0
+        }
+        let far_count = slab[OPS_FARS + far].to_u64()
+        if far_count > 0 && far != NO_FAR {
+            fars[m] = (far_count << 16) | far
+            m += 1
+        }
+        slab[OPS_FARS + far] = 0
+    }
+    let words = put_simple(mut commands, n, 10, mut w)
+    for k in 0..n { slab[OPS_COMMANDS + SYMBOL_PLACES[commands[k]].to_u64()] = words[k] }
+    words = put_simple(mut fars, m, 6, mut w)
+    for k in 0..m { slab[OPS_FARS + fars[k]] = words[k] }
+}
+
+/// From so many ops to so many, codes of their own take about as long to say as what they save over the first of
+/// [[FEW_CODES]], and up to so many, over the second one.
+priv const FEW_FROM: u64 = 6
+priv const FEW_TO: u64 = 90
+priv const FEW_MORE: u64 = 250
+
+/// Codes for the commands and distances of a few ops, which take little to say.
+priv struct FewCodes {
+    /// The codes, as they are written, and how many bits that takes.
+    header: [u8; 40]
+    bits: u64
+    /// What the slab has then from [[OPS_COMMANDS]] and [[OPS_FARS]] on.
+    commands: [u32; 1280]
+    far: [u32; 64]
+}
+
+priv const FEW_CODES: [FewCodes; 2] = [few_codes(0), few_codes(1)]
+
+/// Their lengths, each one with up to which symbol it goes.
+priv const FEW_COMMANDS: [[[u16; 2]; 7]; 2] = [
+    [[9, 90], [8, 288], [13, 704], [0, 0], [0, 0], [0, 0], [0, 0]]
+    [[10, 131], [5, 136], [8, 187], [7, 192], [6, 199], [8, 280], [13, 704]]
+]
+priv const FEW_FARS: [[[u16; 2]; 7]; 2] = [
+    [[8, 7], [7, 20], [4, 33], [9, 63], [0, 0], [0, 0], [0, 0]]
+    [[8, 3], [7, 20], [5, 25], [4, 35], [7, 44], [13, 50], [12, 63]]
+]
+
+@overflow(wrap)
+priv fn few_codes(n: u64) -> FewCodes {
+    let lengths = [0u8; 704]
+    let s: u64 = 0
+    for run in FEW_COMMANDS[n] {
+        while s < run[1].to_u64() {
+            lengths[s] = run[0].to_u8()
+            s += 1
+        }
+    }
+    let far = [0u8; 704]
+    s = 0
+    for run in FEW_FARS[n] {
+        while s < run[1].to_u64() {
+            far[s] = run[0].to_u8()
+            s += 1
+        }
+    }
+    let w = brotli_encode.bits.Writer.with_room(64)
+    put_lengths(lengths, 704, mut w)
+    put_lengths(far, 64, mut w)
+    let symbols = [0u32; 704]
+    brotli_encode.prefix.words(lengths, mut symbols)
+    let out = FewCodes { header: [0u8; 40], bits: w.len(), commands: [0u32; 1280], far: [0u32; 64] }
+    brotli_encode.prefix.words(far, mut out.far)
+    for i in 0..COMMANDS { out.commands[SYMBOL_PLACES[i].to_u64()] = symbols[i] }
+    w.align()
+    for i in 0..w.place.at { out.header[i] = w.buf[i] }
+    out
+}
+
+/// Writes the `n`th of [[FEW_CODES]], and leaves the words that `ops` need where the counts were.
+@overflow(wrap)
+priv fn put_few_codes(n: u64, ops: [u8], mut slab: [u32], mut w: brotli_encode.bits.Writer) {
+    if slab.len() < OPS_ROOM { return }
+    put_bits(FEW_CODES[n].header, FEW_CODES[n].bits, mut w)
+    for i in 0..ops.len() / OP_BYTES {
+        let o = Op.nth(ops, i)
+        let (command, far) = (o.command(), o.far() & 63)
+        slab[OPS_COMMANDS + command] = FEW_CODES[n].commands[command]
+        slab[OPS_FARS + far] = FEW_CODES[n].far[far]
+    }
+}
+
+/// Clears the counts or the words of `ops`, for those of the next meta-block.
+@overflow(wrap)
+priv fn forget_ops(ops: [u8], mut slab: [u32]) {
+    if slab.len() < OPS_ROOM { return }
+    let count = ops.len() / OP_BYTES
+    if count > FEW_TO {
+        for i in OPS_COMMANDS..OPS_LITERALS { slab[i] = 0 }
+        return
+    }
+    for i in 0..count {
+        let o = Op.nth(ops, i)
+        slab[OPS_COMMANDS + o.command()] = 0
+        slab[OPS_FARS + (o.far() & 63)] = 0
+    }
 }
 
 /// Writes a meta-block for `len` bytes, with one code for all the literals, one for the commands
-/// and one for the distances. `literals` has at least 8 bytes more than the `taken` there are.
+/// and one for the distances. `literals` has at least 8 bytes more than the `taken` there are. `quick` is
+/// whether a few more bytes are better than to make codes for a few ops.
 @overflow(wrap)
-priv fn put_ops(len: u64, last: bool, ops: [u8], literals: [u8], taken: u64, mut slab: [u32], mut w: brotli_encode.bits.Writer) {
+priv fn put_ops(len: u64, last: bool, ops: [u8], literals: [u8], taken: u64, quick: bool, mut slab: [u32], mut w: brotli_encode.bits.Writer) {
     put_header(len, last, mut w)
     // No blocks, no contexts, and plain distances.
     w.put(0, 13)
@@ -145,10 +251,18 @@ priv fn put_ops(len: u64, last: bool, ops: [u8], literals: [u8], taken: u64, mut
     let words = [0u32; 256]
     put_code(counts, 14, mut w, mut words)
     let _ = std.slice.copy_from(mut slab[OPS_LITERALS..OPS_SIZE], words)
-    put_ops_codes(mut slab, mut w)
+    let count = ops.len() / OP_BYTES
+    if count <= SIMPLE_OPS {
+        put_simple_ops_codes(ops, mut slab, mut w)
+    } else if quick && count >= FEW_FROM && count <= FEW_MORE {
+        put_few_codes(if count <= FEW_TO { 0 } else { 1 }, ops, mut slab, mut w)
+    } else {
+        put_ops_codes(mut slab, mut w)
+    }
     let place = w.place
     put_each_op(ops, literals, slab, mut place, mut w.buf.view_of_mut(), mut w.out)
     w.place = place
+    if !last { forget_ops(ops, mut slab) }
 }
 
 /// Writes a meta-block for `data[from..to]` as [[Quick.put]] does, given its commands and their literals, with 8 bytes more.
@@ -157,7 +271,7 @@ priv fn put_ops(len: u64, last: bool, ops: [u8], literals: [u8], taken: u64, mut
 priv fn put_commands(
     data: [u8], from: u64, to: u64, last: bool, commands: Vec<Command>, literals: Vec<u8>, how: Search, mut w: brotli_encode.bits.Writer,
 ) {
-    let slab: Vec<u32> = Vec.filled(OPS_SIZE, 0u32)
+    let slab: Vec<u32> = Vec.filled(OPS_ROOM, 0u32)
     let ops: Vec<u8> = Vec.filled(commands.len() * OP_BYTES, 0u8)
     let before: Vec<u16> = Vec.with_capacity(if how.worth > 0 { commands.len() } else { 0 })
     let at = from
@@ -169,22 +283,22 @@ priv fn put_commands(
         let far = if code < 16 { (code, 0u64, 0u64) } else { distance_symbol(code - 15) }
         let op = if c.copy == 0 { Op.rest(c.insert.to_u64()) } else { Op.new(c.insert.to_u64(), c.length().to_u64(), code == 0, far) }
         op.keep(mut ops.view_of_mut(), i)
-        slab[OPS_SEEN + op.command()] += 1
-        slab[OPS_FAR_SEEN + op.far()] += 1
+        slab[OPS_COMMANDS + op.command()] += 1
+        slab[OPS_FARS + op.far()] += 1
     }
     let taken = literals.len() - 8
     if how.worth > 0 {
         let rich = Rich.new()
         rich.put(to - from, last, ops, before, literals, taken, how, mut slab.view_of_mut(), mut w)
     } else {
-        put_ops(to - from, last, ops, literals, taken, mut slab.view_of_mut(), mut w)
+        put_ops(to - from, last, ops, literals, taken, false, mut slab.view_of_mut(), mut w)
     }
 }
 
 @inline(never)
 @overflow(wrap)
 priv fn put_each_op(ops: [u8], literals: [u8], slab: [u32], mut place: brotli_encode.bits.Place, mut buf: [u8], mut out: Vec<u8>) {
-    if slab.len() < OPS_SIZE || buf.len() < brotli_encode.bits.LEAST { return }
+    if slab.len() < OPS_ROOM || buf.len() < brotli_encode.bits.LEAST { return }
     let p = place
     let at: u64 = 0
     // The distance before, which goes with the next command.
@@ -214,7 +328,7 @@ priv fn put_each_op(ops: [u8], literals: [u8], slab: [u32], mut place: brotli_en
             p.put(mut buf, four, four_count)
             at += left
         }
-        let far = slab[OPS_FAR_WORDS + (o.far() & 63)].to_u64()
+        let far = slab[OPS_FARS + (o.far() & 63)].to_u64()
         kept = (far & 0xffff) | (((o.second >> 32) & 0x3ff_ffff) << (far >> 16))
         kept_count = (far >> 16) + (o.second >> 58)
     }
@@ -226,7 +340,7 @@ priv fn put_each_op(ops: [u8], literals: [u8], slab: [u32], mut place: brotli_en
 @inline(always)
 @overflow(wrap)
 priv fn put_op(o: Op, slab: [u32], kept: u64, count: u64, mut p: brotli_encode.bits.Place, mut buf: [u8]) {
-    let word = slab[OPS_WORDS + o.command()].to_u64()
+    let word = slab[OPS_COMMANDS + o.command()].to_u64()
     let bits = (word & 0xffff) | ((o.first & 0xfff_ffff_ffff) << (word >> 16))
     let more = (word >> 16) + ((o.second >> 24) & 63)
     let (before, before_count) = (kept, count)
@@ -269,9 +383,12 @@ priv fn join_words(a: u64, b: u64, c: u64, d: u64) -> (u64, u64) {
 }
 
 /// How often each byte comes.
+priv fn count_bytes(bytes: [u8], mut counts: [u32]) { count_some_bytes(bytes, 8, mut counts) }
+
+/// How often each byte comes in the first eight of every `step`, and in the last ones.
 @inline(never)
 @overflow(wrap)
-priv fn count_bytes(bytes: [u8], mut counts: [u32]) {
+priv fn count_some_bytes(bytes: [u8], step: u64, mut counts: [u32]) {
     if bytes.len() < 256 {
         for b in bytes { counts[b.to_u64()] += 1 }
         return
@@ -289,7 +406,7 @@ priv fn count_bytes(bytes: [u8], mut counts: [u32]) {
         rows[256 + ((word >> 40) & 255)] += 1
         rows[512 + ((word >> 48) & 255)] += 1
         rows[768 + (word >> 56)] += 1
-        at += 8
+        at += step
     }
     while at < bytes.len() {
         rows[bytes[at].to_u64()] += 1

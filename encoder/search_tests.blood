@@ -19,9 +19,22 @@ test "copies are as long as the bytes are alike" {
     }
 }
 
+test "marks say how far the same bytes are, and hardly ever anything of others" {
+    let (first, second) = (mixed(0x6f6c_6c65_6821, 5), mixed(0x646c_726f_7721, 5))
+    // Also where positions don't fit in 24 bits.
+    for at in [100u64, (1 << 24) - 50, (1 << 24) + 50, (1 << 30) - 1] {
+        let marks = [marked(at, first, 48)]
+        assert marked(at + 77, first, 48).wrapping_sub(marks[0]) == 77
+        assert marked(at + 77, second, 48).wrapping_sub(marks[0]) >= 1 << 24
+        // Without the first 60 bytes, they are as far as they were.
+        move_marks(mut marks, 60)
+        assert marked(at + 77 - 60, first, 48).wrapping_sub(marks[0]) == 77
+    }
+}
+
 test "rows find each position by its hash until others take its place" {
     let how = SEARCHES[4]
-    let slab: Vec<u32> = Vec.filled(TABLE + (how.ways << 8), 0u32)
+    let slab: Vec<u32> = Vec.filled(TABLE + (how.ways << 8) + (1 << short_bits(how, 8)), 0u32)
     let tags: Vec<u8> = Vec.filled(how.ways << 8, 0u8)
     // The same eight bytes every 40, and others in between.
     let data: Vec<u8> = []
@@ -32,18 +45,28 @@ test "rows find each position by its hash until others take its place" {
     let far: [u32; 4] = [1003, 1003, 1003, 1003]
     let least = rated(LEAST_WORTH, 0)
     for i in 0..29u64 {
-        let found = look(data, 40 * i, data.len() - MARGIN, 1 << 20, far, how, 8, mut slab, mut tags, least)
+        let found = look(data, 40 * i, data.len() - MARGIN, 1 << 20, far, how, 8, mut slab, mut tags, how.tries, least)
         if i > 1 { assert found & 0xffff_ffff == 40 } else if i == 0 { assert found == least }
     }
     // Too far for a smaller window.
-    assert look(data, 40 * 29, data.len() - MARGIN, 39, far, how, 8, mut slab, mut tags, least) == least
+    assert look(data, 40 * 29, data.len() - MARGIN, 39, far, how, 8, mut slab, mut tags, how.tries, least) == least
 }
 
 test "words of the static dictionary, whole and without their end" {
     let data = "  the government0000000000000000000000"
-    let (found, spelled) = look_word(data, 6, 100, rated(LEAST_WORTH, 0))
+    let (found, spelled) = look_word(data, 6, 100, 128, rated(LEAST_WORTH, 0))
     assert spelled == 10 | (10 << 8)
     assert found & 0xffff_ffff > 100
-    let (_, none) = look_word("zqxjzqxjzqxjzqxj", 0, 100, rated(LEAST_WORTH, 0))
+    let (_, none) = look_word("zqxjzqxjzqxjzqxj", 0, 100, 128, rated(LEAST_WORTH, 0))
     assert none == 0
+}
+
+test "the code of a distance near the last ones gives it back" {
+    let recent: [u32; 4] = [100, 40, 7, 1000]
+    for k in 0..16u64 {
+        let distance = near_distance(recent, k)
+        let code = near_code(recent, distance)
+        assert code <= k && near_distance(recent, code) == distance
+    }
+    assert near_code(recent, 500) == 16
 }

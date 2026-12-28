@@ -17,12 +17,21 @@ priv struct Search {
     patience: u64
     /// Whether every position can be found, or only some of those inside of copies.
     all: bool
+    /// log2 of how many hashes of four bytes there are at most, each one with its last position, for the
+    /// copies that are shorter than `width`. 0 for none.
+    short: u64 = 0
+    /// Of the positions inside of a copy of `len` bytes, one each `len >> step` can be found, up to four.
+    step: u64 = 4
     /// Bits that a block of literals with codes of its own has to save. With 0, all the literals have
     /// the same code: no blocks and no contexts.
     worth: u64
     /// The words of the static dictionary are of use at the start of the data, up to here.
     words: u64
+    /// How many of those with the same start are compared.
+    spellings: u64 = 8
+    /// How many positions of each hash are compared, the newest ones first. Half as many to leave a copy for a better one.
     tries: u64 = 64
+    /// The farthest position after a copy that it may be left for.
     ahead: u64 = 1
     /// Whether blocks of literals of different types may share codes.
     across: bool = false
@@ -31,36 +40,38 @@ priv struct Search {
 /// For levels 1 to 9.
 priv const SEARCHES: [Search; 9] = [
     Search { width: 5, bits: 16, ways: 1, recents: 1, delays: 0, patience: 5, all: false, worth: 0, words: 0 }
-    Search { width: 5, bits: 16, ways: 1, recents: 1, delays: 1, patience: 5, all: false, worth: 0, words: 1 << 16 }
+    Search { width: 5, bits: 16, ways: 1, recents: 1, delays: 1, patience: 5, all: false, worth: 0, words: 1 << 16, spellings: 4 }
     Search { width: 5, bits: 15, ways: 2, recents: 1, delays: 1, patience: 5, all: false, worth: 0, words: 1 << 15 }
     Search { width: 5, bits: 17, ways: 2, recents: 4, delays: 4, patience: 5, all: false, worth: 2500, words: 1 << 16 }
-    Search { width: 6, bits: 14, ways: 16, recents: 4, delays: 4, patience: 6, all: true, worth: 1800, words: 1 << 16, tries: 8, ahead: 2 }
-    Search { width: 6, bits: 14, ways: 32, recents: 4, delays: 4, patience: 6, all: true, worth: 1000, words: 1 << 17, tries: 10, ahead: 2 }
-    Search { width: 6, bits: 14, ways: 64, recents: 4, delays: 4, patience: 6, all: true, worth: 650, words: 1 << 18, tries: 24, ahead: 2, across: true }
-    Search { width: 6, bits: 14, ways: 64, recents: 4, delays: 4, patience: 6, all: true, worth: 450, words: 1 << 18, ahead: 3, across: true }
-    Search { width: 6, bits: 15, ways: 64, recents: 4, delays: 8, patience: 9, all: true, worth: 350, words: 1 << 20, ahead: 3, across: true }
+    Search { width: 6, bits: 14, ways: 16, recents: 4, delays: 4, patience: 6, all: true, short: 14, worth: 1800, words: 1 << 16, spellings: 128, tries: 8, ahead: 2 }
+    Search { width: 6, bits: 14, ways: 32, recents: 4, delays: 4, patience: 6, all: true, short: 14, worth: 1000, words: 1 << 17, spellings: 128, tries: 12, ahead: 2 }
+    Search { width: 6, bits: 14, ways: 64, recents: 10, delays: 4, patience: 6, all: true, short: 14, step: 5, worth: 650, words: 1 << 18, spellings: 128, tries: 16, ahead: 2, across: true }
+    Search { width: 6, bits: 14, ways: 64, recents: 10, delays: 4, patience: 6, all: true, short: 14, step: 5, worth: 650, words: 1 << 18, spellings: 128, tries: 32, ahead: 2, across: true }
+    Search { width: 6, bits: 15, ways: 64, recents: 16, delays: 8, patience: 6, all: true, short: 14, step: 5, worth: 650, words: 1 << 20, spellings: 128, ahead: 3, across: true }
 ]
 
 /// Where the positions start in the slab, after what [[put_ops]] uses.
 priv const TABLE: u64 = OPS_SIZE
 /// Matching stops this many bytes before the end, to read a little after any copy.
 priv const MARGIN: u64 = 16
+/// Copies that are too short for the rows are not worth it from farther.
+priv const SHORT_REACH: u64 = 1 << 16
 /// Points that a copy has to have more than, and those it needs over the one before to wait for it.
-priv const LEAST_WORTH: u64 = 2070
-priv const WAIT_WORTH: [u32; 5] = [0, 120, 180, 220, 250]
+priv const LEAST_WORTH: u64 = 2010
+priv const WAIT_WORTH: [u32; 5] = [0, 100, 100, 100, 250]
 
 /// A copy with more points than this is taken without looking for others.
-priv const ENOUGH_WORTH: u64 = 1024 * 135
+priv const ENOUGH_WORTH: u64 = 1024 * 48
 
 /// How far a level has got with the ops of a meta-block.
-@derive(Copy)
 priv struct Run {
     /// Where the bytes start that no op has yet.
     at: u64
     /// How much data there was before these bytes, that can't be copied.
     lost: u64
-    /// How many ops there are, and where the next literals go.
+    /// How many ops there are, with how many the search stops, and where the next literals go.
     ops: u64
+    most: u64
     literals: u64
     /// The last four distances.
     recent: [u32; 4]
@@ -73,7 +84,12 @@ priv struct Run {
 /// How good a copy is: what it saves, less what its distance takes.
 @inline(always)
 @overflow(wrap)
-priv fn worth_of(len: u64, distance: u64) -> u64 { len * 110 + 1920 - 30 * (63 - distance.leading_zeros()) }
+priv fn worth_of(len: u64, distance: u64) -> u64 { len * 110 + 30 * distance.leading_zeros() + 30 }
+
+/// The least that a copy can measure to have more than so many points, from any distance: at least four bytes.
+@inline(always)
+@overflow(wrap)
+priv fn length_for(points: u64) -> u64 { std.num.max(points / 110, 21) - 17 }
 
 /// The points of a copy << 32, and its distance: the largest one is the best.
 @inline(always)
@@ -98,26 +114,155 @@ priv fn copy_longer(data: [u8], back: u64, at: u64) -> u64 { 16 + brotli_encode.
 @overflow(wrap)
 priv fn mixed(word: u64, width: u64) -> u64 { (word << (64 - 8 * width)) * 0x9e37_79b1_85eb_ca87 }
 
-/// The best copy at `at` from the last distances that [[rated]] puts over `least`, or `least`.
+/// What a table has for the position `at` of bytes that are [[mixed]]: 8 bits that tell apart most of those
+/// with the same slot, those of the hash after the `64 - shift` highest ones, << 24, and the position added. Less
+/// that of a position with the same bytes, it is their distance, and with others, mostly a number too large for one.
+/// So there is no need to go and see them.
 @inline(always)
 @overflow(wrap)
-priv fn look_recent(data: [u8], at: u64, end: u64, recent: [u32; 4], recents: u64, here: simd<u8, 16>, least: u64) -> u64 {
-    let best = least
-    let low = std.bytes.load_u32_le(data, at)
-    // All of them at once: mostly there is none. Those from before the start wrap to very large ones.
+priv fn marked(at: u64, mix: u64, shift: u64) -> u32 { ((((mix >> (shift - 8)) & 255) << 24) + at & 0xffff_ffff).to_u32() }
+
+/// Follows the data when its first `by` bytes go. Marks of positions there become too far.
+@overflow(wrap)
+priv fn move_marks(mut marks: [u32], by: u64) {
+    let gone = by.to_u32()
+    for mark in mut marks { mark -= gone }
+}
+
+/// The distance of code `k`, from 0 to 15: one of the last four, or one near the last two. Less than 1 wraps to a very
+/// large one.
+@inline(always)
+@overflow(wrap)
+priv fn near_distance(recent: [u32; 4], k: u64) -> u64 {
+    if k < 4 { return recent[k].to_u64() }
+    recent[RECENT[k].to_u64()].to_u64() + RECENT_ADDS[k].to_i64().cast_unsigned()
+}
+
+/// The codes of the distances from three less than the last one to three more, and the same for the one before. 16 for
+/// others.
+priv const LAST_CODES: [u8; 8] = [8, 6, 4, 0, 5, 7, 9, 16]
+priv const SECOND_CODES: [u8; 8] = [14, 12, 10, 1, 11, 13, 15, 16]
+
+/// The first code that [[near_distance]] has for `distance`, or 16.
+@inline(always)
+@overflow(wrap)
+priv fn near_code(recent: [u32; 4], distance: u64) -> u64 {
+    let last = LAST_CODES[std.num.min(distance + 3 - recent[0].to_u64(), 7)].to_u64()
+    let second = SECOND_CODES[std.num.min(distance + 3 - recent[1].to_u64(), 7)].to_u64()
+    let third: u64 = if distance == recent[2].to_u64() { 2 } else { 16 }
+    let fourth: u64 = if distance == recent[3].to_u64() { 3 } else { 16 }
+    std.num.min(std.num.min(last, second), std.num.min(third, fourth))
+}
+
+/// The codes of the bits of [[any_recent]].
+priv const RECENT_CODES: [u8; 24] = [0, 1, 2, 3, 0, 0, 0, 0, 9, 7, 5, 0, 4, 6, 8, 0, 15, 13, 11, 0, 10, 12, 14, 0]
+
+/// The first `recents` distances with a copy at `at`, where the bytes of `word` are, a bit for each one as [[RECENT_CODES]]
+/// says. Mostly there is none.
+@inline(always)
+@overflow(wrap)
+priv fn any_recent(data: [u8], at: u64, end: u64, recent: [u32; 4], recents: u64, word: u64) -> u64 {
+    // All of them at once. Those from before the start wrap to very large ones.
     let any: u64 = 0
-    for k in 0..recents {
+    for k in 0..std.num.min(recents, 4) {
         let back = at - recent[k].to_u64()
-        any |= if std.bytes.load_u32_le(data, if back > end { 0 } else { back }) == low { 1 } else { 0 }
+        // These distances take almost nothing: three bytes are enough, and two for the last one.
+        let few: u64 = if k == 0 { 0xffff } else { 0xff_ffff }
+        any |= if (std.bytes.load_u32_le(data, if back > end { 0 } else { back }).to_u64() ^ word) & few == 0 { 1 << k } else { 0 }
     }
-    if any == 0 { return best }
-    for k in 0..recents {
-        let distance = recent[k].to_u64()
-        let back = at - distance
-        if back > end { continue }
-        let len = copy_length(data, back, at, here)
-        if len < 4 { continue }
+    if recents <= 4 { return any }
+    let first = std.simd.u8x16.splat((word & 255).to_u8())
+    let second = std.simd.u8x16.splat(((word >> 8) & 255).to_u8())
+    let third = std.simd.u8x16.splat(((word >> 16) & 255).to_u8())
+    let fourth = std.simd.u8x16.splat(((word >> 24) & 255).to_u8())
+    for k in 0..recents / 6 {
+        // From three more to three less than that distance.
+        let back = at - recent[k].to_u64() - 3
+        let some = std.simd.u8x16.load(data, if back > end { 0 } else { back })
+        let same = (some == first).bitmask() & ((some == second).bitmask() >> 1) & ((some == third).bitmask() >> 2) & ((some == fourth).bitmask() >> 3)
+        any |= (same.to_u64() & 0x77) << (8 * k + 8)
+    }
+    any
+}
+
+/// The best copy at `at` from the distances up to `most` that [[any_recent]] says that [[rated]] puts over `least`, or
+/// `least`. Those near the last ones may be larger than any of a copy so far.
+@inline(always)
+@overflow(wrap)
+priv fn rate_recent(data: [u8], at: u64, most: u64, recent: [u32; 4], any: u64, here: simd<u8, 16>, least: u64) -> u64 {
+    let best = least
+    let left = any
+    while left != 0 {
+        let k = RECENT_CODES[left.trailing_zeros()].to_u64()
+        left &= left - 1
+        let distance = near_distance(recent, k)
+        if distance - 1 >= most { continue }
+        let len = copy_length(data, at - distance, at, here)
+        // Near the start of the data, a bit may be of other bytes.
+        if len < 2 || len == 2 && k > 0 { continue }
         best = std.num.max(best, rated(len * 110 + 1965 - NEAR_LOSES[k].to_u64(), distance))
+    }
+    best
+}
+
+/// The copy at `at` from `distance`, which [[marked]] says there is, if it is true and [[rated]] puts it over `least`, or `least`.
+@inline(always)
+@overflow(wrap)
+priv fn rate_mark(data: [u8], at: u64, distance: u64, word: u64, width: u64, here: simd<u8, 16>, least: u64) -> u64 {
+    if distance > at || (std.bytes.load_u64_le(data, at - distance) ^ word) << (64 - 8 * width) != 0 { return least }
+    std.num.max(least, rated(worth_of(copy_length(data, at - distance, at, here), distance), distance))
+}
+
+/// Where the last positions of four bytes start in the slab, after the rows.
+@inline(always)
+@overflow(wrap)
+priv fn short_place(how: Search, bits: u64) -> u64 { TABLE + (how.ways << bits) }
+
+/// log2 of how many hashes of four bytes there are, with `2^bits` rows.
+@inline(always)
+@overflow(wrap)
+priv fn short_bits(how: Search, bits: u64) -> u64 { std.num.min(how.short, bits + 4) }
+
+/// Puts `at`, where the bytes of `word` are, as the last position of its first four bytes, and returns how far the one
+/// before is, or mostly a number too large if there is none.
+@inline(always)
+@overflow(wrap)
+priv fn swap_short(word: u64, at: u64, how: Search, bits: u64, mut slab: [u32]) -> u64 {
+    let mix = mixed(word, 4)
+    let shift = 64 - short_bits(how, bits)
+    let slot = short_place(how, bits) + (mix >> shift)
+    let mark = marked(at, mix, shift)
+    let far = (mark - slab[slot]).to_u64()
+    slab[slot] = mark
+    far
+}
+
+/// The best copy at `at` from the positions of a row that `mask` says, from `place` on, that [[rated]] puts over `least`,
+/// or `least`.
+@inline(always)
+@overflow(wrap)
+priv fn rate_row(data: [u8], at: u64, reach: u64, how: Search, slab: [u32], row: u64, mask: u64, place: u64, here: simd<u8, 16>, tries: u64, least: u64) -> u64 {
+    // The newest ones come first, so each one has to be longer than those before it.
+    let best = least
+    let need = length_for(best >> 32)
+    if at + need > data.len() { return least }
+    let ending = std.bytes.load_u32_le(data, at + need - 4)
+    let some = mask
+    for _ in 0..tries {
+        let back = slab[TABLE + row + ((some.trailing_zeros() + place) & (how.ways - 1))].to_u64()
+        let distance = at - back
+        if distance - 1 < reach && std.bytes.load_u32_le(data, back + need - 4) == ending {
+            let len = copy_length(data, back, at, here)
+            let points = rated(worth_of(len, distance), distance)
+            if points > best {
+                best = points
+                need = len + 1
+                if best >> 32 >= ENOUGH_WORTH || at + need > data.len() { break }
+                ending = std.bytes.load_u32_le(data, at + need - 4)
+            }
+        }
+        some &= some - 1
+        if some == 0 { break }
     }
     best
 }
@@ -125,48 +270,49 @@ priv fn look_recent(data: [u8], at: u64, end: u64, recent: [u32; 4], recents: u6
 /// The best copy at `at` that [[rated]] puts over `least`, or `least`. Then `at` can be found too.
 @inline(always)
 @overflow(wrap)
-priv fn look(data: [u8], at: u64, end: u64, reach: u64, recent: [u32; 4], how: Search, bits: u64, mut slab: [u32], mut tags: [u8], least: u64) -> u64 {
-    let here = std.simd.u8x16.load(data, at)
-    let best = look_recent(data, at, end, recent, how.recents, here, least)
+priv fn look(data: [u8], at: u64, end: u64, reach: u64, recent: [u32; 4], how: Search, bits: u64, mut slab: [u32], mut tags: [u8], tries: u64, least: u64) -> u64 {
     let word = std.bytes.load_u64_le(data, at)
     let hash = mixed(word, how.width)
     if how.ways < 16 {
+        // The newer one first: this one pushes the others.
         let slot = TABLE + (hash >> (64 - bits)) * how.ways
-        // Newer ones first: this one pushes the others.
-        let next = at.to_u32()
-        for k in 0..how.ways {
-            let back = slab[slot + k].to_u64()
-            slab[slot + k] = next
-            next = back.to_u32()
-            let distance = at - back
-            if distance - 1 >= reach || (std.bytes.load_u64_le(data, back) ^ word) << (64 - 8 * how.width) != 0 { continue }
-            best = std.num.max(best, rated(worth_of(copy_length(data, back, at, here), distance), distance))
+        let mark = marked(at, hash, 64 - bits)
+        let newer = slab[slot]
+        slab[slot] = mark
+        let far = (mark - newer).to_u64()
+        // No distance is 0.
+        let farther: u64 = 0
+        if how.ways > 1 {
+            farther = (mark - slab[slot + 1]).to_u64()
+            slab[slot + 1] = newer
         }
+        // All at once: mostly there is no copy, and then this is all.
+        let near = any_recent(data, at, end, recent, how.recents, word)
+        if near | (if far - 1 < reach { 1 } else { 0 }) | (if farther - 1 < reach { 1 } else { 0 }) == 0 { return least }
+        let here = std.simd.u8x16.load(data, at)
+        let best = least
+        if near != 0 { best = rate_recent(data, at, std.num.min(at, reach), recent, near, here, least) }
+        if far - 1 < reach { best = rate_mark(data, at, far, word, how.width, here, best) }
+        if farther - 1 < reach { best = rate_mark(data, at, farther, word, how.width, here, best) }
         return best
     }
+    let here = std.simd.u8x16.load(data, at)
+    let best = least
+    let near = any_recent(data, at, end, recent, how.recents, word)
+    if near != 0 { best = rate_recent(data, at, std.num.min(at, reach), recent, near, here, least) }
     let row = (hash >> (64 - bits)) * how.ways
     let tag = (hash >> (56 - bits)) & 255
     let place = tags[row].to_u64()
     let mask = same_tags(tags, row, tag, how.ways) & (0 - 2)
-    let next = (place - 1) & (how.ways - 1)
-    if next == 0 { next = how.ways - 1 }
+    let next = place_after(place, how.ways)
     tags[row] = next.to_u8()
     tags[row + next] = tag.to_u8()
-    let kept = slab[TABLE + row + next].to_u64()
+    if mask != 0 { best = rate_row(data, at, reach, how, slab, row, turned(mask, place, how.ways), place, here, tries, best) }
+    // Only now, because the oldest one was there.
     slab[TABLE + row + next] = at.to_u32()
-    // The newest ones first.
-    if how.tries < how.ways { mask = turned(mask, place, how.ways) }
-    let left = how.tries
-    while mask != 0 && best >> 32 < ENOUGH_WORTH && left > 0 {
-        left -= 1
-        let k = mask.trailing_zeros()
-        mask &= mask - 1
-        if how.tries < how.ways { k = (k + place) & (how.ways - 1) }
-        // The oldest one is where the new one is now.
-        let back = if k == next { kept } else { slab[TABLE + row + k].to_u64() }
-        let distance = at - back
-        if distance - 1 >= reach { continue }
-        best = std.num.max(best, rated(worth_of(copy_length(data, back, at, here), distance), distance))
+    if how.short > 0 {
+        let near = swap_short(word, at, how, bits, mut slab)
+        if best == least && near - 1 < std.num.min(reach, SHORT_REACH) { best = rate_mark(data, at, near, word, 4, here, least) }
     }
     best
 }
@@ -179,6 +325,12 @@ priv fn turned(mask: u64, by: u64, ways: u64) -> u64 {
     (mask >> by) | (mask << (ways - by)) & ((1 << ways) - 1)
 }
 
+/// The place of a row that is written after `place`: they go down, and from 1 to the last one, because 0 is where the
+/// tags have the place. Without a select, that becomes a jump.
+@inline(always)
+@overflow(wrap)
+priv fn place_after(place: u64, ways: u64) -> u64 { place - 1 + ((place - 2) >> (64 - ways.trailing_zeros())) }
+
 /// Makes `at`, where the bytes of `word` are, a position that can be found.
 @inline(always)
 @overflow(wrap)
@@ -187,16 +339,15 @@ priv fn remember(word: u64, at: u64, how: Search, bits: u64, mut slab: [u32], mu
     if how.ways < 16 {
         let slot = TABLE + (hash >> (64 - bits)) * how.ways
         if how.ways > 1 { slab[slot + 1] = slab[slot] }
-        slab[slot] = at.to_u32()
+        slab[slot] = marked(at, hash, 64 - bits)
         return
     }
     let row = (hash >> (64 - bits)) * how.ways
-    // Goes down, and skips the 0 where the place is.
-    let place = (tags[row].to_u64() - 1) & (how.ways - 1)
-    if place == 0 { place = how.ways - 1 }
+    let place = place_after(tags[row].to_u64(), how.ways)
     tags[row] = place.to_u8()
     tags[row + place] = ((hash >> (56 - bits)) & 255).to_u8()
     slab[TABLE + row + place] = at.to_u32()
+    if how.short > 0 { let _ = swap_short(word, at, how, bits, mut slab) }
 }
 
 /// Which of a row's tags are `tag`, a bit for each one.
@@ -209,38 +360,45 @@ priv fn same_tags(tags: [u8], row: u64, tag: u64, ways: u64) -> u64 {
     some | ((std.simd.u8x32.load(tags, row + 32) == std.simd.u8x32.splat(tag.to_u8())).bitmask().to_u64() << 32)
 }
 
-/// Whether it is worth to call [[look_word]]: a word may start at `at`, after something else than
-/// a letter.
+/// Up to where that is.
+priv const NEAR_WORDS: u64 = 1 << 12
+
+/// Whether it is worth to call [[look_word]]: a word may start at `at`. With `inside` it may be in the middle of one of the
+/// data's, which is not so often of use.
 @inline(always)
 @overflow(wrap)
-priv fn may_be_word(data: [u8], at: u64) -> bool {
-    let slot = ((std.bytes.load_u32_le(data, at) | 0x2020_2020u32) * 0x9e37_79b1u32) >> 16
+priv fn may_be_word(data: [u8], at: u64, inside: bool) -> bool {
     let before = (data[at - 1] | 32).to_u64() - 97
-    let letter: u64 = if before < 26 { 1 } else { 0 }
-    ((WORD_SOME[(slot >> 6).to_u64() & 1023] >> (slot & 63).to_u64()) & 1) > letter
+    let letter: u64 = if before < 26 && !inside { 1 } else { 0 }
+    let text = std.bytes.load_u64_le(data, at)
+    // Near the start, where the first words are not far, four bytes may be enough.
+    let some = if inside && at < NEAR_WORDS { some_word((text & 0xffff_ffff).to_u32()) } else { some_long_word(text) }
+    some > letter
 }
 
 /// The best word of the static dictionary for `data[at..]`, whole or without its last bytes, as
 /// [[rated]], and how many bytes that is | the word's length << 8; `least` and 0 for none. The first
-/// word is farther than `near`.
+/// word is farther than `near`. Only so many `tries` are compared: it mostly comes soon.
 @inline(never)
 @overflow(wrap)
-priv fn look_word(data: [u8], at: u64, near: u64, least: u64) -> (u64, u64) {
+priv fn look_word(data: [u8], at: u64, near: u64, tries: u64, least: u64) -> (u64, u64) {
     let best = least
     let spelled: u64 = 0
-    let first = std.bytes.load_u32_le(data, at)
-    let slot = word_hash(first)
-    let tag = word_tag(first)
-    for i in WORD_STARTS[slot].to_u64()..WORD_STARTS[slot + 1].to_u64() {
-        let packed = WORD_LIST[i]
-        if packed >> 16 != tag { continue }
-        let word = (packed >> 11).to_u64() & 31
-        let index = packed.to_u64() & 2047
-        let len = brotli_encode.matches.common_with(WORDS, WORD_OFFSETS[word].to_u64() + index * word, data, at, std.num.min(word, data.len() - at))
-        if len < 4 || len + 9 < word { continue }
-        let transform = if len == word { 0 } else { CUTS[word - len].to_u64() }
-        let distance = near + 1 + index + (transform << WORD_BITS[word])
-        let points = rated(worth_of(len, distance), distance)
+    let text = std.bytes.load_u64_le(data, at)
+    let slot = word_hash((text & 0xffff_ffff).to_u32())
+    let first = WORD_STARTS[slot].to_u64()
+    for i in first..std.num.min(WORD_STARTS[slot + 1].to_u64(), first + tries) {
+        let packed = WORD_LIST[i].to_u64()
+        let word = packed >> 11
+        let index = packed & 2047
+        let start = WORD_OFFSETS[word].to_u64() + index * word
+        // There are at least eight bytes from any word on, but from the last ones, that are longer.
+        let len = std.num.min((std.bytes.load_u64_le(WORDS, start) ^ text).trailing_zeros() >> 3, word)
+        if len == 8 { len = 8 + brotli_encode.matches.common_with(WORDS, start + 8, data, at + 8, std.num.min(word, data.len() - at) - 8) }
+        let distance = near + 1 + index + (CUTS[std.num.min(word - len, 9)].to_u64() << WORD_BITS[word])
+        // None for less than four bytes, nor without more than nine of the last ones. As a condition, that becomes a jump.
+        let some = ((len - 4) | (len + 9 - word)) >> 63
+        let points = rated(worth_of(len, distance), distance) & (some - 1)
         if points > best {
             best = points
             spelled = len | (word << 8)
@@ -259,28 +417,29 @@ priv fn two_before(data: [u8], at: u64) -> u16 { if at >= 2 { std.bytes.load_u16
 @inline(always)
 @overflow(wrap)
 priv fn search_ops(
-    data: [u8], reach: u64, how: Search, bits: u64, mut slab: [u32], mut tags: [u8], mut before: [u16], mut room: [u8], mut run: Run,
+    data: [u8], reach: u64, how: Search, bits: u64, tries: u64, mut slab: [u32], mut tags: [u8], mut before: [u16], mut room: [u8], mut run: Run,
 ) {
     let size = data.len()
-    if size < 4 * MARGIN || slab.len() < TABLE + (how.ways << bits) || (how.ways >= 16 && tags.len() < how.ways << bits) { return }
+    if size < 4 * MARGIN || slab.len() < TABLE + (how.ways << bits) + (if how.short > 0 { 1 << short_bits(how, bits) } else { 0 }) || (how.ways >= 16 && tags.len() < how.ways << bits) { return }
     let end = size - MARGIN
     let recent = run.recent
     let start = run.at
     let n = run.ops
     let taken = run.literals
+    let most = run.most
     let at = std.num.max(start, 1)
-    while at <= end {
+    while at <= end && n < most {
         let least = rated(LEAST_WORTH, 0)
         let found = least
         // How many bytes a word is, and << 8 its length.
         let spelled: u64 = 0
         let misses: u64 = 1 << how.patience
         while at <= end {
-            found = look(data, at, end, reach, recent, how, bits, mut slab, mut tags, least)
+            found = look(data, at, end, reach, recent, how, bits, mut slab, mut tags, tries, least)
             if found != least { break }
-            if at < how.words && may_be_word(data, at) && run.useful >= run.tried >> 5 {
+            if at < how.words && may_be_word(data, at, how.all) && run.useful >= run.tried >> 5 {
                 run.tried += 1
-                let (word, long) = look_word(data, at, std.num.min(at + run.lost, reach), least)
+                let (word, long) = look_word(data, at, std.num.min(at + run.lost, reach), how.spellings, least)
                 if long > 0 {
                     run.useful += 1
                     found = word
@@ -296,14 +455,18 @@ priv fn search_ops(
         let next = at + 1
         // A very long one is good enough, and comparing it again at the next ones takes long.
         let left = if found >> 32 < ENOUGH_WORTH { how.delays } else { 0 }
+        let len = if spelled > 0 { spelled & 255 } else { copy_length(data, at - (found & 0xffff_ffff), at, std.simd.u8x16.load(data, at)) }
         while left > 0 {
             left -= 1
             let ahead: u64 = 1
             let more = found
             let later = found
             while ahead <= how.ahead && at + ahead <= end {
+                // What is left of the new one after this one is also a copy: then this one has to take more than
+                // the literals before the new one.
+                if (found >> 32) + 110 * ahead > LEAST_WORTH - 50 + 110 * len { break }
                 more = found + (WAIT_WORTH[ahead].to_u64() << 32)
-                later = look(data, at + ahead, end, reach, recent, how, bits, mut slab, mut tags, more)
+                later = look(data, at + ahead, end, reach, recent, how, bits, mut slab, mut tags, tries >> 1, more)
                 next += 1
                 if later != more { break }
                 ahead += 1
@@ -312,11 +475,10 @@ priv fn search_ops(
             at += ahead
             found = later
             spelled = 0
+            len = copy_length(data, at - (found & 0xffff_ffff), at, std.simd.u8x16.load(data, at))
         }
         let distance = found & 0xffff_ffff
-        let len = spelled & 255
         if spelled == 0 {
-            len = copy_length(data, at - distance, at, std.simd.u8x16.load(data, at))
             // It may start before: not all positions are in the table.
             while at > start && at > distance && data[at - 1] == data[at - distance - 1] {
                 at -= 1
@@ -328,25 +490,19 @@ priv fn search_ops(
         take_literals(data, start, insert, mut room, taken)
         taken += insert
         let far = distance.to_u32()
-        let code: u64 = 16
-        if how.recents > 1 {
-            if far == recent[3] { code = 3 }
-            if far == recent[2] { code = 2 }
-            if far == recent[1] { code = 1 }
-        }
-        if far == recent[0] { code = 0 }
+        let code = near_code(recent, distance)
         let op = Op.new(insert, if spelled > 0 { spelled >> 8 } else { len }, code == 0, if code < 16 { (code, 0, 0) } else { distance_symbol(distance) })
         op.keep(mut room, n)
         n += 1
-        slab[OPS_SEEN + op.command()] += 1
-        slab[OPS_FAR_SEEN + (op.far() & 63)] += 1
+        slab[OPS_COMMANDS + op.command()] += 1
+        slab[OPS_FARS + (op.far() & 63)] += 1
         if code > 0 && spelled == 0 { recent = [far, recent[0], recent[1], recent[2]] }
         let stop = at + len
         if how.all {
             // In runs, all but the last few positions are alike.
             if distance < len >> 2 { next = std.num.max(next, stop - 4 * distance) }
             stop = std.num.min(stop, end + 1)
-            let step: u64 = std.num.clamp(len >> 4, 1, 4)
+            let step: u64 = std.num.clamp(len >> how.step, 1, 4)
             while next < stop {
                 remember(std.bytes.load_u64_le(data, next), next, how, bits, mut slab, mut tags)
                 next += step
@@ -367,84 +523,39 @@ priv fn search_ops(
     run.recent = recent
 }
 
-// One for each level, and two if there are fewer hashes, so that all that is known makes them fast.
+// One for each level, so that all that is known makes them fast. Levels 7 and 8 only differ in how many copies they try.
 
 @inline(never)
-priv fn search_2(data: [u8], reach: u64, mut slab: [u32], mut tags: [u8], mut before: [u16], mut room: [u8], mut run: Run) {
-    search_ops(data, reach, SEARCHES[1], SEARCHES[1].bits, mut slab, mut tags, mut before, mut room, mut run)
+priv fn search_2(data: [u8], reach: u64, bits: u64, mut slab: [u32], mut tags: [u8], mut before: [u16], mut room: [u8], mut run: Run) {
+    search_ops(data, reach, SEARCHES[1], bits, SEARCHES[1].tries, mut slab, mut tags, mut before, mut room, mut run)
 }
 
 @inline(never)
-priv fn search_2_less(data: [u8], reach: u64, bits: u64, mut slab: [u32], mut tags: [u8], mut before: [u16], mut room: [u8], mut run: Run) {
-    search_ops(data, reach, SEARCHES[1], bits, mut slab, mut tags, mut before, mut room, mut run)
+priv fn search_3(data: [u8], reach: u64, bits: u64, mut slab: [u32], mut tags: [u8], mut before: [u16], mut room: [u8], mut run: Run) {
+    search_ops(data, reach, SEARCHES[2], bits, SEARCHES[2].tries, mut slab, mut tags, mut before, mut room, mut run)
 }
 
 @inline(never)
-priv fn search_3(data: [u8], reach: u64, mut slab: [u32], mut tags: [u8], mut before: [u16], mut room: [u8], mut run: Run) {
-    search_ops(data, reach, SEARCHES[2], SEARCHES[2].bits, mut slab, mut tags, mut before, mut room, mut run)
+priv fn search_4(data: [u8], reach: u64, bits: u64, mut slab: [u32], mut tags: [u8], mut before: [u16], mut room: [u8], mut run: Run) {
+    search_ops(data, reach, SEARCHES[3], bits, SEARCHES[3].tries, mut slab, mut tags, mut before, mut room, mut run)
 }
 
 @inline(never)
-priv fn search_3_less(data: [u8], reach: u64, bits: u64, mut slab: [u32], mut tags: [u8], mut before: [u16], mut room: [u8], mut run: Run) {
-    search_ops(data, reach, SEARCHES[2], bits, mut slab, mut tags, mut before, mut room, mut run)
+priv fn search_5(data: [u8], reach: u64, bits: u64, mut slab: [u32], mut tags: [u8], mut before: [u16], mut room: [u8], mut run: Run) {
+    search_ops(data, reach, SEARCHES[4], bits, SEARCHES[4].tries, mut slab, mut tags, mut before, mut room, mut run)
 }
 
 @inline(never)
-priv fn search_4(data: [u8], reach: u64, mut slab: [u32], mut tags: [u8], mut before: [u16], mut room: [u8], mut run: Run) {
-    search_ops(data, reach, SEARCHES[3], SEARCHES[3].bits, mut slab, mut tags, mut before, mut room, mut run)
+priv fn search_6(data: [u8], reach: u64, bits: u64, mut slab: [u32], mut tags: [u8], mut before: [u16], mut room: [u8], mut run: Run) {
+    search_ops(data, reach, SEARCHES[5], bits, SEARCHES[5].tries, mut slab, mut tags, mut before, mut room, mut run)
 }
 
 @inline(never)
-priv fn search_4_less(data: [u8], reach: u64, bits: u64, mut slab: [u32], mut tags: [u8], mut before: [u16], mut room: [u8], mut run: Run) {
-    search_ops(data, reach, SEARCHES[3], bits, mut slab, mut tags, mut before, mut room, mut run)
+priv fn search_7(data: [u8], reach: u64, bits: u64, tries: u64, mut slab: [u32], mut tags: [u8], mut before: [u16], mut room: [u8], mut run: Run) {
+    search_ops(data, reach, SEARCHES[6], bits, tries, mut slab, mut tags, mut before, mut room, mut run)
 }
 
 @inline(never)
-priv fn search_5(data: [u8], reach: u64, mut slab: [u32], mut tags: [u8], mut before: [u16], mut room: [u8], mut run: Run) {
-    search_ops(data, reach, SEARCHES[4], SEARCHES[4].bits, mut slab, mut tags, mut before, mut room, mut run)
-}
-
-@inline(never)
-priv fn search_5_less(data: [u8], reach: u64, bits: u64, mut slab: [u32], mut tags: [u8], mut before: [u16], mut room: [u8], mut run: Run) {
-    search_ops(data, reach, SEARCHES[4], bits, mut slab, mut tags, mut before, mut room, mut run)
-}
-
-@inline(never)
-priv fn search_6(data: [u8], reach: u64, mut slab: [u32], mut tags: [u8], mut before: [u16], mut room: [u8], mut run: Run) {
-    search_ops(data, reach, SEARCHES[5], SEARCHES[5].bits, mut slab, mut tags, mut before, mut room, mut run)
-}
-
-@inline(never)
-priv fn search_6_less(data: [u8], reach: u64, bits: u64, mut slab: [u32], mut tags: [u8], mut before: [u16], mut room: [u8], mut run: Run) {
-    search_ops(data, reach, SEARCHES[5], bits, mut slab, mut tags, mut before, mut room, mut run)
-}
-
-@inline(never)
-priv fn search_7(data: [u8], reach: u64, mut slab: [u32], mut tags: [u8], mut before: [u16], mut room: [u8], mut run: Run) {
-    search_ops(data, reach, SEARCHES[6], SEARCHES[6].bits, mut slab, mut tags, mut before, mut room, mut run)
-}
-
-@inline(never)
-priv fn search_7_less(data: [u8], reach: u64, bits: u64, mut slab: [u32], mut tags: [u8], mut before: [u16], mut room: [u8], mut run: Run) {
-    search_ops(data, reach, SEARCHES[6], bits, mut slab, mut tags, mut before, mut room, mut run)
-}
-
-@inline(never)
-priv fn search_8(data: [u8], reach: u64, mut slab: [u32], mut tags: [u8], mut before: [u16], mut room: [u8], mut run: Run) {
-    search_ops(data, reach, SEARCHES[7], SEARCHES[7].bits, mut slab, mut tags, mut before, mut room, mut run)
-}
-
-@inline(never)
-priv fn search_8_less(data: [u8], reach: u64, bits: u64, mut slab: [u32], mut tags: [u8], mut before: [u16], mut room: [u8], mut run: Run) {
-    search_ops(data, reach, SEARCHES[7], bits, mut slab, mut tags, mut before, mut room, mut run)
-}
-
-@inline(never)
-priv fn search_9(data: [u8], reach: u64, mut slab: [u32], mut tags: [u8], mut before: [u16], mut room: [u8], mut run: Run) {
-    search_ops(data, reach, SEARCHES[8], SEARCHES[8].bits, mut slab, mut tags, mut before, mut room, mut run)
-}
-
-@inline(never)
-priv fn search_9_less(data: [u8], reach: u64, bits: u64, mut slab: [u32], mut tags: [u8], mut before: [u16], mut room: [u8], mut run: Run) {
-    search_ops(data, reach, SEARCHES[8], bits, mut slab, mut tags, mut before, mut room, mut run)
+priv fn search_9(data: [u8], reach: u64, bits: u64, mut slab: [u32], mut tags: [u8], mut before: [u16], mut room: [u8], mut run: Run) {
+    search_ops(data, reach, SEARCHES[8], bits, SEARCHES[8].tries, mut slab, mut tags, mut before, mut room, mut run)
 }

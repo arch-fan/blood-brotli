@@ -5,12 +5,12 @@ namespace brotli_encode.prefix
 priv const SYMBOL_BITS: u64 = 16
 
 /// Which of the 64 counts from `at` on are not 0, a bit for each one. There may be fewer.
-@inline
+@inline(never)
 @overflow(wrap)
 fn which(counts: [u32], at: u64) -> u64 {
     let out: u64 = 0
     if at + 64 > counts.len() {
-        for k in at..counts.len() { if counts[k] > 0 { out |= 1 << (k - at) } }
+        for k in at..counts.len() { out |= std.num.min(counts[k], 1).to_u64() << (k - at) }
         return out
     }
     let some = counts[at..at + 64]
@@ -27,10 +27,10 @@ fn which(counts: [u32], at: u64) -> u64 {
 /// Which of the 64 lengths from `at` on are not 0, as [[which]].
 @inline
 @overflow(wrap)
-priv fn which_lengths(lengths: [u8], at: u64) -> u64 {
+fn which_lengths(lengths: [u8], at: u64) -> u64 {
     let out: u64 = 0
     if at + 64 > lengths.len() {
-        for k in at..lengths.len() { if lengths[k] > 0 { out |= 1 << (k - at) } }
+        for k in at..lengths.len() { out |= std.num.min(lengths[k], 1).to_u64() << (k - at) }
         return out
     }
     let zeros = std.simd.u8x32.splat(0)
@@ -38,6 +38,9 @@ priv fn which_lengths(lengths: [u8], at: u64) -> u64 {
     let high = (std.simd.u8x32.load(lengths, at + 32) == zeros).bitmask().to_u64()
     (low | (high << 32)) ^ std.u64.MAX
 }
+
+/// More than all the counts together.
+priv const HEAVIEST: u64 = 1 << 40
 
 /// How many symbols have room in what stays small.
 priv const FEW: u64 = 64
@@ -55,22 +58,23 @@ fn lengths(counts: [u32], limit: u64, mut out: [u8]) -> u64 {
     }
     // Mostly there are few, and clearing room for more takes longer than all the rest.
     if n <= FEW {
-        let leaves = [0u64; 64]
-        let nodes = [0u64; 64]
+        let leaves = [0u64; 65]
+        let nodes = [0u64; 65]
         lengths_in(counts, limit, mut out, mut leaves, mut nodes)
     } else {
-        let leaves = [0u64; 704]
-        let nodes = [0u64; 704]
+        let leaves = [0u64; 705]
+        let nodes = [0u64; 705]
         lengths_in(counts, limit, mut out, mut leaves, mut nodes)
     }
     n
 }
 
-/// What [[lengths]] does, with room for the symbols there are in `leaves` and `nodes`.
+/// What [[lengths]] does, with room for the symbols there are, and one more, in `leaves` and in `nodes`.
 @overflow(wrap)
 priv fn lengths_in(counts: [u32], limit: u64, mut out: [u8], mut leaves: [u64], mut nodes: [u64]) {
     out.fill(0)
-    // The leaves, lightest first.
+    // The leaves, and how many there are with each low byte of the count.
+    let seen = [0u32; 256]
     let n: u64 = 0
     let all: u64 = 0
     let from: u64 = 0
@@ -80,30 +84,42 @@ priv fn lengths_in(counts: [u32], limit: u64, mut out: [u8], mut leaves: [u64], 
             let i = from + some.trailing_zeros()
             some &= some - 1
             let count = counts[i].to_u64()
-            leaves[n] = (count << SYMBOL_BITS) | i
+            nodes[n] = (count << SYMBOL_BITS) | i
+            seen[count & 255] += 1
             all |= count
             n += 1
         }
         from += 64
     }
-    if n == 1 { out[leaves[0] & 0xffff] = 1 }
+    if n == 1 { out[nodes[0] & 0xffff] = 1 }
     if n < 2 { return }
-    if n <= 24 { insertion_sort(mut leaves, n) } else { radix_sort(mut leaves, mut nodes, n, 64 - all.leading_zeros()) }
+    // Lightest first.
+    let bits = 64 - all.leading_zeros()
+    sort_by(nodes, mut leaves, mut seen, n, SYMBOL_BITS, bits)
+    let done: u64 = 8
+    while done < bits {
+        for k in 0..n { nodes[k] = leaves[k] }
+        seen = [0u32; 256]
+        for x in nodes[0..n] { seen[(x >> (SYMBOL_BITS + done)) & 255] += 1 }
+        sort_by(nodes, mut leaves, mut seen, n, SYMBOL_BITS + done, bits - done)
+        done += 8
+    }
     // The nodes in the order they are made, which is that of their weights. Each one takes the
     // place of its weight with its parent once it has one, and that with its depth at the end.
     let leaf: u64 = 0
     let node: u64 = 0
+    leaves[n] = HEAVIEST << SYMBOL_BITS
     for next in 0..n - 1 {
+        nodes[next] = HEAVIEST
         let weight: u64 = 0
         for _ in 0..2u64 {
-            if node == next || (leaf < n && leaves[leaf] >> SYMBOL_BITS <= nodes[node]) {
-                weight += leaves[leaf] >> SYMBOL_BITS
-                leaf += 1
-            } else {
-                weight += nodes[node]
-                nodes[node] = next
-                node += 1
-            }
+            // The lighter one, or the leaf if they are alike. Which one is hard to foresee, so this has no jumps.
+            let (one, other) = (leaves[leaf] >> SYMBOL_BITS, nodes[node])
+            let is_node = 0 - ((other - one) >> 63)
+            weight += one ^ ((one ^ other) & is_node)
+            nodes[node] = other ^ ((other ^ next) & is_node)
+            node -= is_node
+            leaf += 1 + is_node
         }
         nodes[next] = weight
     }
@@ -124,52 +140,38 @@ priv fn lengths_in(counts: [u32], limit: u64, mut out: [u8], mut leaves: [u64], 
         deep[depth] -= 1
         deep[depth + 1] += 2
     }
-    // The lightest leaves are the deepest ones.
+    // The lightest leaves are the deepest ones. How much less deep each one is than the one before is hard to foresee, so
+    // this has no jumps either.
+    for k in 0..n { nodes[k] = 0 }
     let i: u64 = 0
     let depth = limit
     while depth > 0 {
-        for _ in 0..deep[depth] {
-            out[leaves[i] & 0xffff] = depth.to_u8()
-            i += 1
-        }
+        i += deep[depth].to_u64()
+        nodes[i] += 1
         depth -= 1
     }
-}
-
-@overflow(wrap)
-priv fn insertion_sort(mut xs: [u64], n: u64) {
-    for i in 1..n {
-        let x = xs[i]
-        let k = i
-        while k > 0 && xs[k - 1] > x {
-            xs[k] = xs[k - 1]
-            k -= 1
-        }
-        xs[k] = x
+    depth = limit
+    for k in 0..n {
+        depth -= nodes[k]
+        out[leaves[k] & 0xffff] = depth.to_u8()
     }
 }
 
-/// Sorts by counts of up to `bits` bits, with room in `other`. Leaves with the same one stay in order.
+/// Sets `out` to the first `n` of `xs`, by the byte `shift` bits up, of which only `bits` may not be 0. `seen` is how many
+/// there are with each one. Those with the same one stay in order.
+@inline
 @overflow(wrap)
-priv fn radix_sort(mut xs: [u64], mut other: [u64], n: u64, bits: u64) {
-    let shift = SYMBOL_BITS
-    while shift < SYMBOL_BITS + bits {
-        let starts = [0u32; 256]
-        for i in 0..n { starts[(xs[i] >> shift) & 255] += 1 }
-        let sum: u32 = 0
-        for s in mut starts {
-            let here = s
-            s = sum
-            sum += here
-        }
-        for i in 0..n {
-            let x = xs[i]
-            let digit = (x >> shift) & 255
-            other[starts[digit].to_u64()] = x
-            starts[digit] += 1
-        }
-        for i in 0..n { xs[i] = other[i] }
-        shift += 8
+priv fn sort_by(xs: [u64], mut out: [u64], mut seen: [u32; 256], n: u64, shift: u64, bits: u64) {
+    let sum: u32 = 0
+    for byte in 0..1 << std.num.min(bits, 8) {
+        let here = seen[byte]
+        seen[byte] = sum
+        sum += here
+    }
+    for x in xs[0..n] {
+        let digit = (x >> shift) & 255
+        out[seen[digit].to_u64()] = x
+        seen[digit] += 1
     }
 }
 

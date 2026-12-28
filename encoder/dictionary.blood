@@ -15,9 +15,9 @@ priv const NO_WORD: u32 = 0xffff_ffff
 priv const WORD_OFFSETS: [u32; 25] = word_offsets()
 /// Where each hash starts in WORD_LIST.
 priv const WORD_STARTS: [u16; 16385] = word_starts()
-/// The words by the hash of their first four bytes, without regard to capitals: length << 11 |
-/// index, and << 16 more bits of the hash.
-priv const WORD_LIST: [u32; 13504] = word_list()
+/// The words by the hash of their first four bytes, without regard to capitals: length << 11 | index. Of those with the
+/// same one, the short ones and those that are more common, which have a lower index, come first.
+priv const WORD_LIST: [u16; 13504] = word_list()
 /// The transforms that leave out the last bytes, by how many.
 priv const CUTS: [u8; 10] = cuts()
 /// The one that leaves out the last byte and adds "ing ".
@@ -38,11 +38,6 @@ priv fn word_offsets() -> [u32; 25] {
 priv fn word_hash(first: u32) -> u64 {
     (((first | 0x2020_2020u32) * 0x9e37_79b1u32) >> (32 - WORD_HASH_BITS.to_u32())).to_u64()
 }
-
-/// More bits of the hash, to know most of the other words without looking at them.
-@inline
-@overflow(wrap)
-priv fn word_tag(first: u32) -> u32 { (((first | 0x2020_2020u32) * 0x9e37_79b1u32) << WORD_HASH_BITS.to_u32()) >> 16 }
 
 priv fn word_starts() -> [u16; 16385] {
     let out = [0u16; 16385]
@@ -71,14 +66,46 @@ priv fn word_some() -> [u64; 1024] {
     out
 }
 
-priv fn word_list() -> [u32; 13504] {
-    let out = [0u32; 13504]
-    let next = WORD_STARTS
-    for len in 4..25u64 {
+/// 1 if some word may start with the bytes of `first`, or 0 if none does.
+@inline(always)
+@overflow(wrap)
+priv fn some_word(first: u32) -> u64 {
+    let bits = (((first | 0x2020_2020u32) * 0x9e37_79b1u32) >> 16).to_u64()
+    (WORD_SOME[bits >> 6] >> (bits & 63)) & 1
+}
+
+/// The same for the first five bytes as they are, which [[look_word]] needs: shorter copies of a word are hardly worth it.
+priv const LONG_WORD_SOME: [u64; 1024] = long_word_some()
+
+priv fn long_word_some() -> [u64; 1024] {
+    let out = [0u64; 1024]
+    for len in 5..25u64 {
         for i in 0..1u64 << WORD_BITS[len] {
-            let first = std.bytes.load_u32_le(WORDS, WORD_OFFSETS[len].to_u64() + i * len)
-            let slot = word_hash(first)
-            out[next[slot].to_u64()] = (word_tag(first) << 16) | ((len << 11) | i).to_u32()
+            let bits = mixed(std.bytes.load_u64_le(WORDS, WORD_OFFSETS[len].to_u64() + i * len), 5) >> 48
+            out[bits >> 6] |= 1 << (bits & 63)
+        }
+    }
+    out
+}
+
+/// 1 if some word may start with the first five bytes of `text`, or 0 if none does.
+@inline(always)
+@overflow(wrap)
+priv fn some_long_word(text: u64) -> u64 {
+    let bits = mixed(text, 5) >> 48
+    (LONG_WORD_SOME[bits >> 6] >> (bits & 63)) & 1
+}
+
+priv fn word_list() -> [u16; 13504] {
+    let out = [0u16; 13504]
+    let next = WORD_STARTS
+    // A byte more is as bad as 80 words that are more common.
+    for rank in 0..1u64 << 12 {
+        for len in 4..25u64 {
+            if rank < len * 80 || rank - len * 80 >= 1u64 << WORD_BITS[len] { continue }
+            let i = rank - len * 80
+            let slot = word_hash(std.bytes.load_u32_le(WORDS, WORD_OFFSETS[len].to_u64() + i * len))
+            out[next[slot].to_u64()] = ((len << 11) | i).to_u16()
             next[slot] += 1
         }
     }
@@ -169,9 +196,8 @@ priv fn Words.endings(mut w: Words, text: [u8], at: u64, group: u64, word: u64, 
 fn Words.find(mut w: Words, text: [u8], least: u64) -> u64 {
     if text.len() < 8 { return w.find_all(text, least) }
     let first = std.bytes.load_u64_le(text, 0)
-    let slot = word_hash(first.to_u32())
     let start = first & 255
-    if WORD_STARTS[slot] == WORD_STARTS[slot + 1] && (WORD_PREFIXED[start >> 6] >> (start & 63)) & 1 == 0 { return 0 }
+    if some_word(first.to_u32()) == 0 && (WORD_PREFIXED[start >> 6] >> (start & 63)) & 1 == 0 { return 0 }
     w.find_all(text, least)
 }
 
@@ -205,21 +231,37 @@ priv fn Words.find_all(mut w: Words, text: [u8], least: u64) -> u64 {
     w.longest
 }
 
+/// How many bytes of the word of `len` bytes at `start` are equal to those of `text` at `at`, when the first one is changed
+/// by `flip`.
+@inline(always)
+@overflow(wrap)
+priv fn common_word(start: u64, len: u64, flip: u64, text: [u8], at: u64) -> u64 {
+    let room = std.num.min(len, text.len() - at)
+    if at + 8 > text.len() {
+        let same: u64 = 0
+        while same < room && WORDS[start + same].to_u64() ^ (if same == 0 { flip } else { 0 }) == text[at + same].to_u64() { same += 1 }
+        return same
+    }
+    // Eight at once, which any word has from its start on: where they end is hard to foresee.
+    let same = (std.bytes.load_u64_le(WORDS, start) ^ std.bytes.load_u64_le(text, at) ^ flip).trailing_zeros() >> 3
+    if same == 8 && room > 8 { return 8 + brotli_encode.matches.common_with(WORDS, start + 8, text, at + 8, room - 8) }
+    std.num.min(same, room)
+}
+
 @overflow(wrap)
 priv fn Words.find_after(mut w: Words, text: [u8], p: u64, at: u64) {
     let first = std.bytes.load_u32_le(text, at)
+    if some_word(first) == 0 { return }
     let slot = word_hash(first)
-    let tag = word_tag(first)
     let room = text.len() - at
     for i in WORD_STARTS[slot].to_u64()..WORD_STARTS[slot + 1].to_u64() {
-        let packed = WORD_LIST[i]
-        if packed >> 16 != tag { continue }
-        let len = (packed >> 11).to_u64() & 31
+        let packed = WORD_LIST[i].to_u32()
+        let len = (packed >> 11).to_u64()
         let index = packed & 2047
-        let word = WORDS[WORD_OFFSETS[len].to_u64() + index.to_u64() * len..][0..len]
+        let start = WORD_OFFSETS[len].to_u64() + index.to_u64() * len
+        let word = WORDS[start..][0..len]
         if (std.bytes.load_u32_le(word, 0) ^ first) & 0xdfdf_dfdfu32 != 0 { continue }
-        let most = std.num.min(len, room)
-        let same = brotli_encode.matches.common_with(word, 0, text, at, most)
+        let same = common_word(start, len, 0, text, at)
         if same == len && at + len + LONGEST_ENDING > w.least { w.endings(text, at, p * 3, len, index) }
         if same >= 4 {
             if p > 0 { continue }
@@ -233,9 +275,7 @@ priv fn Words.find_after(mut w: Words, text: [u8], p: u64, at: u64) {
             continue
         }
         if room < len || word[0] < 'a' || word[0] > 'z' || text[at] != word[0] - 32 { continue }
-        same = 1
-        while same < len && word[same] == text[at + same] { same += 1 }
-        if same == len {
+        if common_word(start, len, 32, text, at) == len {
             w.endings(text, at, p * 3 + 1, len, index)
             continue
         }

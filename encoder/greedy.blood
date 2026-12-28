@@ -112,7 +112,7 @@ priv fn quick_word(text: [u8], base: u64, best: Found) -> Found {
     let first = std.bytes.load_u32_le(text, 0)
     let slot = word_hash(first)
     for i in WORD_STARTS[slot].to_u64()..WORD_STARTS[slot + 1].to_u64() {
-        let word = (WORD_LIST[i].to_u64() >> 11) & 31
+        let word = WORD_LIST[i].to_u64() >> 11
         let index = WORD_LIST[i].to_u64() & 2047
         let start = WORD_OFFSETS[word].to_u64() + index * word
         if std.bytes.load_u32_le(WORDS, start) != first { continue }

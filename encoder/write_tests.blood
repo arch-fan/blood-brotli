@@ -1,0 +1,49 @@
+namespace brotli_encode.core
+
+/// The code lengths that `symbols` say, as RFC 7932 has it in section 3.5.
+priv fn lengths_said(symbols: [u16]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let last: u8 = 8
+    // The repeat before, and how many lengths it stands for so far.
+    let (before, run): (u64, u64) = (0, 0)
+    for x in symbols {
+        let symbol = (x & 31).to_u64()
+        if symbol < 16 {
+            out.push(symbol.to_u8())
+            if symbol > 0 { last = symbol.to_u8() }
+            before = 0
+            continue
+        }
+        let known = if symbol == before { run } else { 0 }
+        run = if known > 0 { (known - 2) << (symbol - 14) } else { 0 } + (x >> 8).to_u64() + 3
+        for _ in known..run { out.push(if symbol == 16 { last } else { 0 }) }
+        before = symbol
+    }
+    out
+}
+
+test "repeats stand for the lengths that they take the place of" {
+    let state: u64 = 1
+    for most in [2u64, 5, 12, 40, 300] {
+        for _ in 0..40u64 {
+            let lengths = [0u8; 704]
+            let size: u64 = 0
+            while size < 704 {
+                state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+                let len = [0u8, 8, 8, 5, 15][(state >> 40) % 5]
+                for _ in 0..std.num.min((state >> 50) % most + 1, 704 - size) {
+                    lengths[size] = len
+                    size += 1
+                }
+            }
+            let starts = [0u16; 706]
+            let runs = find_runs(lengths, 704, mut starts)
+            for others in [true, false] {
+                let symbols = [0u16; 706]
+                let n = put_runs(lengths, starts, runs, others, mut symbols)
+                assert lengths_said(symbols[0..n]) == lengths
+                if !others { for x in symbols[0..n] { assert x & 31 != 16 } }
+            }
+        }
+    }
+}
