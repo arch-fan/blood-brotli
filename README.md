@@ -10,6 +10,16 @@ It has the 12 levels of Google's encoder, windows from 1 KiB to 16 MiB, streams 
 smaller than Google's at every level, in less time and with less memory. It can also be built as a
 [library for C](#use-from-c), with Google's functions.
 
+<details>
+<summary>The film: 30 seconds, with every pixel and every sound made in Blood</summary>
+
+https://github.com/user-attachments/assets/4cf66b56-ea24-470e-9476-7085050c5113
+
+GitHub starts it without sound. The race in it is at level 9, with v0.5.0: [the tables](#against-googles-encoder) have
+the other levels.
+
+</details>
+
 ## Install
 
 Each version is a tag of this repository, and its [release](https://github.com/arch-fan/blood-brotli/releases) says
