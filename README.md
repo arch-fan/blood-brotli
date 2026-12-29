@@ -1,5 +1,7 @@
 # blood-brotli
 
+[![BloodPkg](https://bloodpkg.org/badge/arch-fan/blood-brotli.svg)](https://bloodpkg.org/pkg/arch-fan/blood-brotli/)
+
 A Brotli ([RFC 7932](https://www.rfc-editor.org/rfc/rfc7932)) encoder in pure
 [Blood](https://github.com/anomalyco/blood): no FFI and no capabilities. Blood's own
 `brotli` package decompresses, and since Blood 0.0.26 it also compresses, at levels 0 to 6 and without
