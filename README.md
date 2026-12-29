@@ -2,7 +2,8 @@
 
 A Brotli ([RFC 7932](https://www.rfc-editor.org/rfc/rfc7932)) encoder in pure
 [Blood](https://github.com/anomalyco/blood): no FFI and no capabilities. Blood's own
-`brotli` package only decompresses; this one, `brotli_encode`, is for the other half.
+`brotli` package decompresses, and since Blood 0.0.26 it also compresses, at levels 0 to 6 and without
+streams or dictionaries. This one, `brotli_encode`, only compresses.
 
 It has the 12 levels of Google's encoder, windows from 1 KiB to 16 MiB, streams with
 `flush`, and dictionaries. It passes the encoder tests of Google's brotli v1.2.1
