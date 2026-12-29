@@ -8,7 +8,7 @@ lockfile = true
 
 [tools]
 # The Blood compiler and its standard library. Run it through tools/blood.
-"github:anomalyco/blood" = "0.0.25"
+"github:anomalyco/blood" = "0.0.26"
 # `zig cc` is the clang that Blood compiles and links with (tools/blood-cc). It also
 # builds Google's brotli (mise run google).
 zig = "0.17.1"
@@ -39,7 +39,7 @@ depends = ["fetch"]
 run = "tools/blood test"
 
 [tasks.fetch]
-description = "Download the packages that package.lock records, which Blood does not do on its own"
+description = "Download the packages that package.lock records, which `blood lint` does not do on its own"
 hide = true
 run = "tools/blood pkg fetch"
 
