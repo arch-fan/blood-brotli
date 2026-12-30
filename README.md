@@ -132,8 +132,8 @@ What is not as in Google's:
 - Without memory, functions return an error, and a stream that got one can only be destroyed.
 
 It needs a processor with AVX2 (x86-64-v3): `BLOOD_CPU=generic mise run capi` builds it for any. The `.so` needs
-glibc 2.28 or later, and exports only those functions. The `.a` also has the names of Blood's runtime, so a program can't
-have two static libraries made with Blood. `mise run capi-test` tests both with programs in C, and Google's
+glibc 2.28 or later, and exports only those functions. The `.a` also has names that start with `blood_brotli_`, and a
+program can have other static libraries made with Blood. `mise run capi-test` tests both with programs in C, and Google's
 encoder with the same ones. Nobody has tried it on ARM or macOS.
 
 ## Levels
