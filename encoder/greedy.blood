@@ -193,6 +193,6 @@ fn Greedy.commands(mut g: Greedy, shared: Shared, data: [u8], from: u64, to: u64
         start = at
         calm = at + found.len + g.how.patience
     }
-    if start < to { out.push(Command.rest(to - start)) }
+    if start < to { out.push(Command.new(to - start)) }
     out
 }

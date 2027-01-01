@@ -195,7 +195,7 @@ fn Copies.guess(c: Copies, data: [u8], from: u64, to: u64, reach: u64, before: [
         at += len
         start = at
     }
-    if start < to { out.push(Command.rest(to - start)) }
+    if start < to { out.push(Command.new(to - start)) }
     out
 }
 
@@ -261,6 +261,8 @@ struct Path {
     count: u64
     most: u64
     margin: i64
+    // Copies this long are taken whole.
+    long_copy: u64
     // How long the copies from the recent distances of each start are, and the longest.
     same: [u64; 128]
     longest: [u64; 8]
@@ -316,6 +318,7 @@ fn Path.new(n: u64, how: Settings) -> Path {
         count: 0
         most: how.starts
         margin: (how.margin * BIT).to_i64()
+        long_copy: how.long_copy
         same: [0u64; 128]
         longest: [0u64; 8]
         codes: [0u64; 8]
@@ -354,13 +357,12 @@ priv fn longest_even(from: u64, to: u64) -> u64 {
 /// Appends the cheapest commands for `data[from..to]`. `recent` holds the last distances before it,
 /// and is updated.
 fn Path.parse(
-    mut p: Path, data: [u8], shared: Shared, from: u64, to: u64, reach: u64, how: Settings, starts: u64, copies: Copies, costs: Costs, mut recent: [u32; 4],
-    mut out: Vec<Command>,
+    mut p: Path, data: [u8], shared: Shared, from: u64, to: u64, reach: u64, starts: u64, copies: Copies, costs: Costs, mut recent: [u32; 4], mut out: Vec<Command>,
 ) {
     let at = from
     while at < to {
         let end = chunk_end(at, to)
-        let commands = p.parse_chunk(data, shared, at, end, reach, how, starts, copies, costs, recent)
+        let commands = p.parse_chunk(data, shared, at, end, reach, starts, copies, costs, recent)
         append_commands(mut out, commands, shared.bytes.is_empty())
         follow(commands, mut recent)
         at = end
@@ -390,7 +392,7 @@ priv fn append_commands(mut out: Vec<Command>, more: Vec<Command>, joins: bool) 
 /// The cheapest commands for `data[from..to]`. `recent` holds the last distances before it.
 @overflow(wrap)
 priv fn Path.parse_chunk(
-    mut p: Path, data: [u8], shared: Shared, from: u64, to: u64, reach: u64, how: Settings, starts: u64, copies: Copies, costs: Costs, recent: [u32; 4],
+    mut p: Path, data: [u8], shared: Shared, from: u64, to: u64, reach: u64, starts: u64, copies: Copies, costs: Costs, recent: [u32; 4],
 ) -> Vec<Command> {
     let n = to - from
     for c in mut p.costs { c = NEVER }
@@ -414,9 +416,10 @@ priv fn Path.parse_chunk(
         let row = row_at(costs.command_types, mut command_cursor, from - costs.from + i) * 1152
         let far_row = row_at(costs.distance_types, mut distance_cursor, from - costs.from + i) * 4 * costs.coding.size()
         let len = if last > first { copy_in(copies.list, last - 1).0 } else { 0 }
-        let long = len >= how.long_copy
+        let long = len >= p.long_copy
         len = std.num.min(len, n - i)
-        step(data, shared, from, i, n, reach, how, starts, copies.list, if long { last - 1 } else { first }, last, costs, literals[i] - literals[0], pairs.view_of()[row..row + 1152], far_row, cheapest, mut p)
+        let here = Position { at: from + i, i, most: n - i, literals: literals[i] - literals[0], first: if long { last - 1 } else { first }, last }
+        step(data, shared, here, reach, starts, copies.list, costs, pairs.view_of()[row..row + 1152], far_row, cheapest, mut p)
         i += 1
         if long {
             for inside in i..i + len - 1 { p.reach(inside, literals[inside] - literals[0], recent) }
@@ -438,7 +441,7 @@ priv fn Path.parse_chunk(
         }
     }
     let out: Vec<Command> = []
-    if tail < n { out.push(Command.rest(n - tail)) }
+    if tail < n { out.push(Command.new(n - tail)) }
     let end = tail
     while end > 0 {
         let node = p.nodes[end]
@@ -541,14 +544,29 @@ priv fn near_code_bits() -> [u16; 256] {
     out
 }
 
-/// Tries every copy at position `i`, those from `first` to `last` in the list, after the literals from each of the best starts.
+/// A position of a chunk, for [[step]].
+@derive(Copy)
+priv struct Position {
+    /// Where it is in the data,
+    at: u64
+    /// and in the chunk.
+    i: u64
+    /// How many bytes of the chunk there are from it on.
+    most: u64
+    /// What the literals of the chunk before it cost.
+    literals: u32
+    /// Its copies are those from `first` to `last` in the list.
+    first: u64
+    last: u64
+}
+
+/// Tries every copy at a position after the literals from each of the best starts.
 @overflow(wrap)
 priv fn step(
-    data: [u8], shared: Shared, from: u64, i: u64, n: u64, reach: u64, how: Settings, starts: u64, list: [u8], first: u64, last: u64, costs: Costs, literals: u32, pairs: [u32], far_row: u64,
-    cheapest: u32, mut p: Path,
+    data: [u8], shared: Shared, here: Position, reach: u64, starts: u64, list: [u8], costs: Costs, pairs: [u32], far_row: u64, cheapest: u32, mut p: Path,
 ) {
-    let at = from + i
-    let most = n - i
+    let (at, i, most) = (here.at, here.i, here.most)
+    let (margin, long_copy) = (p.margin.to_u32(), p.long_copy)
     let near = std.num.min(at, reach)
     let farthest = near + shared.bytes.len()
     let alphabet = costs.coding.size()
@@ -561,8 +579,8 @@ priv fn step(
     let cheapest_base: u32 = 0
     for k in 0..std.num.min(p.count, starts) {
         let s = p.starts[k]
-        let base = s.cost.to_u32() + literals
-        if k == 0 { cheapest_base = base } else if base > cheapest_base + how.margin * BIT { return }
+        let base = s.cost.to_u32() + here.literals
+        if k == 0 { cheapest_base = base } else if base > cheapest_base + margin { return }
         while shortest <= most && p.costs[i + shortest] <= base + cheapest + extra_bits {
             shortest += 1
             if shortest == next_offset {
@@ -612,7 +630,7 @@ priv fn step(
             if len > done {
                 node.code = j.to_u32()
                 node.distance = (s.recent[RECENT[j]].to_i64() + RECENT_ADDS[j].to_i64()).to_u32()
-                let l = if len >= how.long_copy { len } else { done + 1 }
+                let l = if len >= long_copy { len } else { done + 1 }
                 while l <= len {
                     let (copy, last_one) = copy_span(l)
                     let end = std.num.min(len, last_one)
@@ -627,14 +645,14 @@ priv fn step(
         }
         if k >= 2 { continue }
         let l = shortest
-        for c in first..last {
+        for c in here.first..here.last {
             let (len, far, word) = copy_in(list, c)
             if len > most {
                 // The next chunk goes on with it.
                 if word > 0 { continue }
                 len = most
             }
-            if l < len && (word > 0 || len >= how.long_copy) { l = len }
+            if l < len && (word > 0 || len >= long_copy) { l = len }
             if l > len { continue }
             let (symbol, extra, _) = costs.coding.symbol(far + 15)
             let far_cost = base + extra.to_u32() * BIT
