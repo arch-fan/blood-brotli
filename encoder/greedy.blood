@@ -20,7 +20,7 @@ priv struct Found {
     word: u64
 }
 
-struct Greedy {
+priv struct Greedy {
     how: Settings
     table: brotli_encode.matches.Table
     /// How often the static dictionary was tried and had something: where it hardly does, it is

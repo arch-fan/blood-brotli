@@ -11,7 +11,7 @@ priv const NEVER: u32 = 0xffff_ffff
 priv const CHUNK: u64 = 1 << 15
 
 /// The copies possible at each position from `from` on.
-struct Copies {
+priv struct Copies {
     from: u64
     /// How many there are at each position,
     counts: Vec<u8>
@@ -250,7 +250,7 @@ priv fn Start.from_now(s: Start, i: u64) -> i64 {
 /// may take this many bits to write for the first time.
 priv const SLACK: u32 = 20 * BIT
 
-struct Path {
+priv struct Path {
     /// What the cheapest known path to each position costs.
     costs: Vec<u32>
     nodes: Vec<Node>

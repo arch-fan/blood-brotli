@@ -42,7 +42,7 @@ priv const FAST_COUNTED: u64 = 1 << 14
 /// Up to so many, more than otherwise.
 priv const FAST_SAMPLED: u64 = 3 << 14
 
-struct Fast {
+priv struct Fast {
     hash_shift: u64
     /// Whether it may make its own codes for commands and distances.
     counted: bool

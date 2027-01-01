@@ -3,7 +3,7 @@ namespace brotli_encode.core
 
 /// The codes of the lengths and of the distance, and all the extra bits.
 @derive(Copy)
-struct Op {
+priv struct Op {
     /// The extra bits of the insert and, after them, of the copy: at most 44. Then << 44 the
     /// command (insert code << 5 | copy code, plus [[IMPLIED]]) and << 55 the distance's symbol,
     /// [[NO_FAR]] if it has none.

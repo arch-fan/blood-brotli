@@ -3,7 +3,7 @@ namespace brotli_encode.core
 
 /// Literals, then a copy of earlier text.
 @derive(Copy)
-struct Command {
+priv struct Command {
     insert: u32
     /// Bytes copied; 0 in a last command that only has literals.
     copy: u32
@@ -162,7 +162,7 @@ priv fn pair_costs(commands: [u32], mut out: Vec<u32>) {
 
 /// How distances are written: NPOSTFIX and NDIRECT.
 @derive(Copy, Eq)
-struct Distances {
+priv struct Distances {
     postfix: u64
     direct: u64
 }

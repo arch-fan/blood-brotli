@@ -101,7 +101,7 @@ fn Groups.none() -> Groups { Groups { group: [], count: 0, counts: [], left: 0 }
 
 /// How often each symbol comes in each of many histograms. Everything else is to join them without
 /// going through symbols that they don't have.
-struct Histograms {
+priv struct Histograms {
     /// How many counts each one has, and for how many contexts.
     size: u64
     parts: u64
