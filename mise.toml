@@ -24,24 +24,16 @@ actionlint = "1.7.12"
 
 [tasks.check]
 description = "Types, lints and tests: run it before every commit"
-depends = ["fetch"]
 # Blood has no formatter yet.
 run = ["tools/blood check", "tools/lint", "tools/blood test"]
 
 [tasks.lint]
 description = "Only the lints: of Blood, of dead code, of the scripts and of GitHub Actions"
-depends = ["fetch"]
 run = "tools/lint"
 
 [tasks.test]
 description = "Run the tests"
-depends = ["fetch"]
 run = "tools/blood test"
-
-[tasks.fetch]
-description = "Download the packages that package.lock records, which `blood lint` does not do on its own"
-hide = true
-run = "tools/blood pkg fetch"
 
 [tasks.agents]
 description = "Install the skills for agents that apm.lock.yaml records"
@@ -53,20 +45,19 @@ run = "tools/google-brotli"
 
 [tasks.conformance]
 description = "Run Google's test suite and thousands of generated cases (docs/conformance.md)"
-depends = ["fetch", "google"]
+depends = ["google"]
 # A release build, because many cases are large. Arguments go to the last command:
 # `mise run conformance random` runs one group and `-j 2` uses two processes.
 run = ["tools/blood build conformance.main -o target/conformance/suite", "target/conformance/suite"]
 
 [tasks.compare]
 description = "Compare size, time and memory with Google's encoder, level by level"
-depends = ["fetch", "google"]
+depends = ["google"]
 # Arguments go to the last command: `mise run compare 5 11 README.md` tries two levels and a file.
 run = ["tools/blood build compare.main -o target/compare", "tools/compare"]
 
 [tasks.capi]
 description = "Build the library for C in target/capi: lib/libblood_brotli.a, lib/libblood_brotli.so and include/brotli/encode.h"
-depends = ["fetch"]
 run = "tools/capi"
 
 [tasks.capi-test]
@@ -80,5 +71,5 @@ run = "tools/install-check"
 
 [tasks.readme-tables]
 description = "Measure the tables of the README again, against Google's encoder: some five minutes, on a reserved core"
-depends = ["fetch", "google"]
+depends = ["google"]
 run = "tools/readme-tables"
