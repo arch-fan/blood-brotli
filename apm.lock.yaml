@@ -6,8 +6,8 @@ dependencies:
 - repo_url: anomalyco/blood
   name: blood
   host: github.com
-  resolved_commit: c3b7430d145ebedb7248e0b92a86780d14c8c211
-  resolved_ref: c3b7430d145ebedb7248e0b92a86780d14c8c211
+  resolved_commit: c28f09053cb2fdabfd3bd6ee6aa8222ad3614309
+  resolved_ref: c28f09053cb2fdabfd3bd6ee6aa8222ad3614309
   version: unknown
   virtual_path: skills/blood
   is_virtual: true
@@ -38,7 +38,7 @@ dependencies:
   - .claude/skills/blood/references/traps.md
   deployed_file_hashes:
     .claude/skills/blood/LICENSE: sha256:b1fe69afe2f6fe0884efc8936dab69bbdf3a319b3828a965ee1304fbd6a60021
-    .claude/skills/blood/SKILL.md: sha256:e80df08349493ed6f74c423c11706ab82acd29f90d23ee4e34f15a492c67cded
+    .claude/skills/blood/SKILL.md: sha256:8d0cdeb084cbec2dc7f7437407c0f65df612b7e914eb727634ef49d03055f86c
     .claude/skills/blood/examples/byte_keys.blood: sha256:d37bc19c750383b12bb84c319c527199b833420cf79911fc8646c62d0212509f
     .claude/skills/blood/examples/bytes.blood: sha256:1b1b31690849542be8325bb34587bc8d28b7e7cbac3d0945fdee7b996248fe58
     .claude/skills/blood/examples/cli/main.blood: sha256:6de76cd74b5a465c5e0bf69bfc3aaec79ba85543401fe644cc9cb329c2e12931
@@ -49,17 +49,17 @@ dependencies:
     .claude/skills/blood/examples/idioms.blood: sha256:83d4d94fba15ae894064b159f8bf9668a23bd686ee1166108cfdb08ac11d9fa4
     .claude/skills/blood/examples/ints.blood: sha256:02ba76faa045520e70e74d277d756354994b21f07ca822d2cf5aef5e1738a3ac
     .claude/skills/blood/examples/io.blood: sha256:ee6589c606ec32c805037ae9e86222a25c7c3328c663ae86499542b0fb97b0fd
-    .claude/skills/blood/examples/kqueue_server.blood: sha256:1f0b27ae76846c9ca9e1a2ef968a81b31d33053b5653190cc2fe5046689bfe71
+    .claude/skills/blood/examples/kqueue_server.blood: sha256:8b720ff475dae18fd5c902e9e3a53b16361f42fdcdfa544d6b918250271602fd
     .claude/skills/blood/examples/memfs.blood: sha256:0323cb15b05c0cd3c98f33d6a6766aac52c0ba7f5b076c4cb1cf6ae7644a5898
     .claude/skills/blood/examples/par_bytes_tests.blood: sha256:edcda6d27812125d3d7bc162f665910379e11fd872c05f06eedc3f9f1c8d6801
     .claude/skills/blood/examples/smoke.blood: sha256:7246ffe3daa63e020d827827c035e5bdb7f1e6ebaefef27a682672a1debec645
     .claude/skills/blood/examples/top3.blood: sha256:cfcd2659931183210cd7108551dbb5fd0401a58e0033c95fbbc96af285cf95cf
     .claude/skills/blood/examples/tour.blood: sha256:783551c54cb3a654bb9f3676d390d22029d197c4a5be50fb5f6694a33da759db
-    .claude/skills/blood/references/errors.md: sha256:c07cb98c9dd90e3a8ac58c545ea1454291c03b2dcb1afb8d985082d8d1560299
-    .claude/skills/blood/references/language.md: sha256:c22c4b85e3e2fb500b149f15864094a702b0a2a06a049c9daef161548ef8b883
-    .claude/skills/blood/references/packages.md: sha256:603ebaac22ce30fad340f070e816a587796b45f0fca4ebdd020fad812dc773a1
+    .claude/skills/blood/references/errors.md: sha256:5a0efa4ac2dc89d104d5af09d10937367faf8b5fec58362ed0a31b8ea92bd964
+    .claude/skills/blood/references/language.md: sha256:9ec91bcc05911a06c9d69c466bd1d012e22decf8594592a8dd39bfdc02cbae22
+    .claude/skills/blood/references/packages.md: sha256:a1bd2f4a1576d45b2d40e8a60af6fcc30d47530bb288173b5120121e648897d4
     .claude/skills/blood/references/traps.md: sha256:a9e8d472ed0222b0f1cec459eb0243e4d8badd7084b5e7d53420f232fce2c5db
-  content_hash: sha256:04a2bab5b7cabed58d9931b23153d718cff0aaa3b28f7eeebf61cc8b0bb8ba18
+  content_hash: sha256:93d2818ae5d59f2ff81390b42b78485417c09c519b882859ef8e9f9613b65d82
   carried_licenses:
   - path: LICENSE
     source: LICENSE
@@ -91,7 +91,7 @@ deployments:
   owners:
   - anomalyco/blood/skills/blood
   active_owner: anomalyco/blood/skills/blood
-  content_hash: sha256:e80df08349493ed6f74c423c11706ab82acd29f90d23ee4e34f15a492c67cded
+  content_hash: sha256:8d0cdeb084cbec2dc7f7437407c0f65df612b7e914eb727634ef49d03055f86c
 - kind: project-relative
   target: claude
   value: .claude/skills/blood/examples/byte_keys.blood
@@ -190,7 +190,7 @@ deployments:
   owners:
   - anomalyco/blood/skills/blood
   active_owner: anomalyco/blood/skills/blood
-  content_hash: sha256:1f0b27ae76846c9ca9e1a2ef968a81b31d33053b5653190cc2fe5046689bfe71
+  content_hash: sha256:8b720ff475dae18fd5c902e9e3a53b16361f42fdcdfa544d6b918250271602fd
 - kind: project-relative
   target: claude
   value: .claude/skills/blood/examples/memfs.blood
@@ -244,7 +244,7 @@ deployments:
   owners:
   - anomalyco/blood/skills/blood
   active_owner: anomalyco/blood/skills/blood
-  content_hash: sha256:c07cb98c9dd90e3a8ac58c545ea1454291c03b2dcb1afb8d985082d8d1560299
+  content_hash: sha256:5a0efa4ac2dc89d104d5af09d10937367faf8b5fec58362ed0a31b8ea92bd964
 - kind: project-relative
   target: claude
   value: .claude/skills/blood/references/language.md
@@ -253,7 +253,7 @@ deployments:
   owners:
   - anomalyco/blood/skills/blood
   active_owner: anomalyco/blood/skills/blood
-  content_hash: sha256:c22c4b85e3e2fb500b149f15864094a702b0a2a06a049c9daef161548ef8b883
+  content_hash: sha256:9ec91bcc05911a06c9d69c466bd1d012e22decf8594592a8dd39bfdc02cbae22
 - kind: project-relative
   target: claude
   value: .claude/skills/blood/references/packages.md
@@ -262,7 +262,7 @@ deployments:
   owners:
   - anomalyco/blood/skills/blood
   active_owner: anomalyco/blood/skills/blood
-  content_hash: sha256:603ebaac22ce30fad340f070e816a587796b45f0fca4ebdd020fad812dc773a1
+  content_hash: sha256:a1bd2f4a1576d45b2d40e8a60af6fcc30d47530bb288173b5120121e648897d4
 - kind: project-relative
   target: claude
   value: .claude/skills/blood/references/traps.md

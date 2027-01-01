@@ -8,5 +8,5 @@ targets:
 
 dependencies:
   apm:
-    # The official Blood skill at tag v0.0.28, the version of the compiler (mise.toml).
-    - anomalyco/blood/skills/blood#c3b7430d145ebedb7248e0b92a86780d14c8c211
+    # The official Blood skill at tag v0.0.30, the version of the compiler (mise.toml).
+    - anomalyco/blood/skills/blood#c28f09053cb2fdabfd3bd6ee6aa8222ad3614309
