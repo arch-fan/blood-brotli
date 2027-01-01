@@ -391,7 +391,7 @@ priv fn put_count(count: u64, mut w: brotli_encode.bits.Writer) {
 }
 
 /// The blocks of one kind, while they are written.
-struct Switches {
+priv struct Switches {
     /// The codes for the types and for the lengths.
     types: Vec<u32>
     lengths: Vec<u32>

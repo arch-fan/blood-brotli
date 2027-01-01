@@ -2,7 +2,7 @@
 /// time: what [[join]] does, but near ones first, and once.
 namespace brotli_encode.core
 
-struct Merger {
+priv struct Merger {
     /// How often each byte comes in each histogram: 256 numbers each.
     counts: Vec<u32>
     /// A bit for each byte that comes, in four numbers.

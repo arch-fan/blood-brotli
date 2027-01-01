@@ -3,7 +3,7 @@ namespace brotli_encode.core
 
 /// The last 64 positions of each hash of five bytes, in rows as those of [[look]], and the last one
 /// for each two, three and four bytes.
-struct Shelf {
+priv struct Shelf {
     /// log2 of how many rows there are.
     bits: u64
     tags: Vec<u8>

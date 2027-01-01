@@ -157,7 +157,7 @@ priv fn group_list() -> [u8; 121] {
 }
 
 /// The best word for each length of text: transform and index << 5 | the word's length.
-struct Words {
+priv struct Words {
     best: [u32; 38]
     /// The longest length that it has a word for, or 0.
     longest: u64

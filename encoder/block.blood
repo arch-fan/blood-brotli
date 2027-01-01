@@ -29,7 +29,7 @@ priv fn bytes_map(kind: u8) -> [u8; 256] {
 }
 
 /// A stretch of commands and everything needed to write them.
-struct MetaBlock {
+priv struct MetaBlock {
     commands: Vec<Command>
     coding: Distances
     literal_blocks: Blocks

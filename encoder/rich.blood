@@ -12,7 +12,7 @@ priv const RICH_CODES: u64 = 256
 priv const RICH_JOINED: u64 = 512
 
 /// What is kept to write literals.
-struct Rich {
+priv struct Rich {
     /// The literals, each with its context << 8 and then with its code << 8, in two bytes.
     symbols: Vec<u8>
     /// How often each one comes, and then the words of each code.

@@ -2,7 +2,7 @@
 /// symbol comes.
 namespace brotli_encode.core
 
-struct Quick {
+priv struct Quick {
     level: u64
     how: Search
     /// log2 of how many hashes there are.
