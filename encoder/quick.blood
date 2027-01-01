@@ -94,19 +94,21 @@ priv fn Quick.find(mut q: Quick, data: [u8], reach: u64, mut run: Run) {
     if level == 1 {
         if bits == q.how.bits { swift_most(data, reach, mut slab, mut room, mut run) } else { swift_less(data, reach, bits, mut slab, mut room, mut run) }
     } else if level == 2 {
-        search_2(data, reach, bits, mut slab, mut tags, mut before, mut room, mut run)
+        search_ops<Level2>(data, reach, bits, mut slab, mut tags, mut before, mut room, mut run)
     } else if level == 3 {
-        search_3(data, reach, bits, mut slab, mut tags, mut before, mut room, mut run)
+        search_ops<Level3>(data, reach, bits, mut slab, mut tags, mut before, mut room, mut run)
     } else if level == 4 {
-        search_4(data, reach, bits, mut slab, mut tags, mut before, mut room, mut run)
+        search_ops<Level4>(data, reach, bits, mut slab, mut tags, mut before, mut room, mut run)
     } else if level == 5 {
-        search_5(data, reach, bits, mut slab, mut tags, mut before, mut room, mut run)
+        search_ops<Level5>(data, reach, bits, mut slab, mut tags, mut before, mut room, mut run)
     } else if level == 6 {
-        search_6(data, reach, bits, mut slab, mut tags, mut before, mut room, mut run)
-    } else if level == 9 {
-        search_9(data, reach, bits, mut slab, mut tags, mut before, mut room, mut run)
+        search_ops<Level6>(data, reach, bits, mut slab, mut tags, mut before, mut room, mut run)
+    } else if level == 7 {
+        search_ops<Level7>(data, reach, bits, mut slab, mut tags, mut before, mut room, mut run)
+    } else if level == 8 {
+        search_ops<Level8>(data, reach, bits, mut slab, mut tags, mut before, mut room, mut run)
     } else {
-        search_7(data, reach, bits, q.how.tries, mut slab, mut tags, mut before, mut room, mut run)
+        search_ops<Level9>(data, reach, bits, mut slab, mut tags, mut before, mut room, mut run)
     }
 }
 
