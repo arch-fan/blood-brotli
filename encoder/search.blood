@@ -102,12 +102,12 @@ priv struct Run {
 }
 
 /// How good a copy is: what it saves, less what its distance takes.
-@inline(always)
+@inline
 @overflow(wrap)
 priv fn worth_of(len: u64, distance: u64) -> u64 { len * 110 + 30 * distance.leading_zeros() + 30 }
 
 /// The least that a copy can measure to have more than so many points, from any distance: at least four bytes.
-@inline(always)
+@inline
 @overflow(wrap)
 priv fn length_for(points: u64) -> u64 { std.num.max(points / 110, 21) - 17 }
 
@@ -151,7 +151,7 @@ priv fn move_marks(mut marks: [u32], by: u64) {
 
 /// The distance of code `k`, from 0 to 15: one of the last four, or one near the last two. Less than 1 wraps to a very
 /// large one.
-@inline(always)
+@inline
 @overflow(wrap)
 priv fn near_distance(recent: [u32; 4], k: u64) -> u64 {
     recent[RECENT[k].to_u64()].to_u64() + RECENT_ADDS[k].to_i64().cast_unsigned()
@@ -233,7 +233,7 @@ priv fn rate_mark(data: [u8], at: u64, distance: u64, word: u64, width: u64, her
 }
 
 /// Where the last positions of four bytes start in the slab, after the rows.
-@inline(always)
+@inline
 @overflow(wrap)
 priv fn short_place(how: Search, bits: u64) -> u64 { TABLE + (how.ways << bits) }
 
@@ -286,11 +286,10 @@ priv fn rate_row(data: [u8], at: u64, reach: u64, how: Search, slab: [u32], row:
     best
 }
 
-/// The best copy at `at` that [[rated]] puts over `least`, or `least`. `near` is what [[any_recent]] says of it. Then `at`
-/// can be found too.
+/// The best copy at `at` that [[rated]] puts over `least`, or `least`. Then `at` can be found too.
 @inline(always)
 @overflow(wrap)
-priv fn look(data: [u8], at: u64, reach: u64, recent: [u32; 4], near: u64, how: Search, bits: u64, mut slab: [u32], mut tags: [u8], tries: u64, least: u64) -> u64 {
+priv fn look(data: [u8], at: u64, end: u64, reach: u64, recent: [u32; 4], how: Search, bits: u64, mut slab: [u32], mut tags: [u8], tries: u64, least: u64) -> u64 {
     let word = std.bytes.load_u64_le(data, at)
     let hash = mixed(word, how.width)
     if how.ways < 16 {
@@ -307,6 +306,7 @@ priv fn look(data: [u8], at: u64, reach: u64, recent: [u32; 4], near: u64, how: 
             slab[slot + 1] = newer
         }
         // All at once: mostly there is no copy, and then this is all.
+        let near = any_recent(data, at, end, recent, how.recents, word)
         if near | (if far - 1 < reach { 1 } else { 0 }) | (if farther - 1 < reach { 1 } else { 0 }) == 0 { return least }
         let here = std.simd.u8x16.load(data, at)
         let best = least
@@ -317,6 +317,7 @@ priv fn look(data: [u8], at: u64, reach: u64, recent: [u32; 4], near: u64, how: 
     }
     let here = std.simd.u8x16.load(data, at)
     let best = least
+    let near = any_recent(data, at, end, recent, how.recents, word)
     if near != 0 { best = rate_recent(data, at, std.num.min(at, reach), recent, near, here, least) }
     let row = (hash >> (64 - bits)) * how.ways
     let tag = (hash >> (56 - bits)) & 255
@@ -433,9 +434,9 @@ priv fn two_before(data: [u8], at: u64) -> u16 { if at >= 2 { std.bytes.load_u16
 /// Finds ops for the bytes of `data` from the run on, except for the last few, and counts them in the
 /// slab. `room` has the ops first and then, from `run.literals` on, the literals.
 ///
-/// There is one of these for each level, so that all that is known makes it fast. They are not calls to another one, and
-/// this calls [[any_recent]] instead of [[look]], because Blood only inlines so much of what is not called from here, whatever
-/// its functions say (anomalyco/blood#2423): `tools/capi-test` fails if that leaves any out.
+/// There is one of these for each level, so that all that is known makes it fast. They are not calls to another one, and the
+/// smallest functions here are `@inline` without `always`, because Blood only inlines so much of what it is told to always
+/// inline and is not called from here (anomalyco/blood#2423): `tools/capi-test` fails if that leaves any out.
 @inline(never)
 @overflow(wrap)
 priv fn search_ops<L: SearchLevel>(
@@ -458,8 +459,7 @@ priv fn search_ops<L: SearchLevel>(
         let spelled: u64 = 0
         let misses: u64 = 1 << how.patience
         while at <= end {
-            let near = any_recent(data, at, end, recent, how.recents, std.bytes.load_u64_le(data, at))
-            found = look(data, at, reach, recent, near, how, bits, mut slab, mut tags, how.tries, least)
+            found = look(data, at, end, reach, recent, how, bits, mut slab, mut tags, how.tries, least)
             if found != least { break }
             if at < how.words && may_be_word(data, at, how.all) && run.useful >= run.tried >> 5 {
                 run.tried += 1
@@ -490,8 +490,7 @@ priv fn search_ops<L: SearchLevel>(
                 // the literals before the new one.
                 if (found >> 32) + 110 * ahead > LEAST_WORTH - 50 + 110 * len { break }
                 more = found + (WAIT_WORTH[ahead].to_u64() << 32)
-                let near = any_recent(data, at + ahead, end, recent, how.recents, std.bytes.load_u64_le(data, at + ahead))
-                later = look(data, at + ahead, reach, recent, near, how, bits, mut slab, mut tags, how.tries >> 1, more)
+                later = look(data, at + ahead, end, reach, recent, how, bits, mut slab, mut tags, how.tries >> 1, more)
                 next += 1
                 if later != more { break }
                 ahead += 1

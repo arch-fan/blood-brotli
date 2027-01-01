@@ -45,11 +45,11 @@ test "rows find each position by its hash until others take its place" {
     let far: [u32; 4] = [1003, 1003, 1003, 1003]
     let least = rated(LEAST_WORTH, 0)
     for i in 0..29u64 {
-        let found = look(data, 40 * i, 1 << 20, far, 0, how, 8, mut slab, mut tags, how.tries, least)
+        let found = look(data, 40 * i, data.len() - MARGIN, 1 << 20, far, how, 8, mut slab, mut tags, how.tries, least)
         if i > 1 { assert found & 0xffff_ffff == 40 } else if i == 0 { assert found == least }
     }
     // Too far for a smaller window.
-    assert look(data, 40 * 29, 39, far, 0, how, 8, mut slab, mut tags, how.tries, least) == least
+    assert look(data, 40 * 29, data.len() - MARGIN, 39, far, how, 8, mut slab, mut tags, how.tries, least) == least
 }
 
 test "words of the static dictionary, whole and without their end" {
