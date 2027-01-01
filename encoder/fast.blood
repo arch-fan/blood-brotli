@@ -59,6 +59,22 @@ struct Fast {
     counts: Vec<u32>
 }
 
+/// How to write the commands of a meta-block.
+@derive(Copy)
+priv struct FastPlan {
+    /// Where its data starts.
+    from: u64
+    /// The largest distance.
+    reach: u64
+    hash_shift: u64
+    /// Whether the codes are those to start with, where no command implies the last distance.
+    first: bool
+    /// Whether to count commands and distances for the next codes.
+    counted: bool
+    /// Whether the literals are not worth writing: without copies, it writes nothing.
+    noise: bool
+}
+
 /// Meta-blocks that have the same codes for commands and distances.
 priv const FAST_TURNS: u64 = 3
 /// With fewer commands, the codes to start with are still the best ones.
@@ -186,10 +202,10 @@ fn Fast.shift(mut f: Fast, by: u64) {
 /// Writes `data[from..to]`, or returns false if that can't make it shorter.
 @overflow(wrap)
 fn Fast.put(mut f: Fast, data: [u8], from: u64, to: u64, reach: u64, last: bool, mut recent: [u32; 4], mut w: brotli_encode.bits.Writer) -> bool {
-    let noise = f.begin(data, from, to, last, mut w)
+    let plan = f.begin(data, from, to, reach, last, mut w)
     let place = w.place
     let before = w.len()
-    f.write(data[0..to], from, reach, last, noise, mut recent, mut place, mut w.buf.view_of_mut(), mut w.out)
+    f.write(data[0..to], plan, mut recent, mut place, mut w.buf.view_of_mut(), mut w.out)
     w.place = place
     w.len() > before
 }
@@ -200,21 +216,21 @@ fn Fast.put(mut f: Fast, data: [u8], from: u64, to: u64, reach: u64, last: bool,
 fn Fast.put_direct(
     mut f: Fast, data: [u8], from: u64, to: u64, reach: u64, last: bool, most: u64, mut recent: [u32; 4], mut w: brotli_encode.bits.Writer, mut output: [u8],
 ) -> bool {
-    let noise = f.begin(data, from, to, last, mut w)
+    let plan = f.begin(data, from, to, reach, last, mut w)
     let place = w.place
     let _ = std.slice.copy_from(mut output[0..place.at], w.buf.view_of()[0..place.at])
     let before = place.at * 8 + place.count
     let room = std.num.min(direct_room(to - from), output.len())
-    f.write(data[0..to], from, reach, last, noise, mut recent, mut place, mut output[0..room], mut w.out)
+    f.write(data[0..to], plan, mut recent, mut place, mut output[0..room], mut w.out)
     w.place = place
     let shorter = w.out.is_empty() && place.at * 8 + place.count > before && place.at < most
     w.out.clear()
     shorter
 }
 
-/// Writes all that comes before the commands of `data[from..to]`, and returns whether the literals are not worth writing.
+/// Writes all that comes before the commands of `data[from..to]`, and returns how to write those.
 @overflow(wrap)
-priv fn Fast.begin(mut f: Fast, data: [u8], from: u64, to: u64, last: bool, mut w: brotli_encode.bits.Writer) -> bool {
+priv fn Fast.begin(mut f: Fast, data: [u8], from: u64, to: u64, reach: u64, last: bool, mut w: brotli_encode.bits.Writer) -> FastPlan {
     put_header(to - from, last, mut w)
     // No blocks, no contexts, and plain distances.
     w.put(0, 13)
@@ -242,25 +258,25 @@ priv fn Fast.begin(mut f: Fast, data: [u8], from: u64, to: u64, last: bool, mut 
     f.group += to - from
     // The codes for commands and distances.
     put_bits(f.header, f.bits, mut w)
-    noise
+    // Only the last one before new codes has to, or any with fewer hashes than usual.
+    let plain = f.hash_shift == 64 - FAST_BITS && (last || f.used % FAST_TURNS != FAST_TURNS - 1)
+    let counted = if f.own { !plain } else { !last && f.counted }
+    FastPlan { from, reach, hash_shift: f.hash_shift, first: !f.own, counted, noise }
 }
 
-/// Writes the commands for `data[from..]` in `buf`, which is that of the writer or the output itself.
+/// Writes the commands in `buf`, which is that of the writer or the output itself.
 priv fn Fast.write(
-    mut f: Fast, data: [u8], from: u64, reach: u64, last: bool, noise: bool, mut recent: [u32; 4], mut place: brotli_encode.bits.Place,
-    mut buf: [u8], mut out: Vec<u8>,
+    mut f: Fast, data: [u8], plan: FastPlan, mut recent: [u32; 4], mut place: brotli_encode.bits.Place, mut buf: [u8], mut out: Vec<u8>,
 ) {
     let distance = recent[0].to_u64()
-    let only = !f.own && (last || !f.counted)
-    let plain = f.own && f.hash_shift == 64 - FAST_BITS && (last || f.used % FAST_TURNS != FAST_TURNS - 1)
-    if !only && !plain && f.counts.is_empty() { f.counts = Vec.filled(FAST_COUNTS, 0u32) }
+    if plan.counted && f.counts.is_empty() { f.counts = Vec.filled(FAST_COUNTS, 0u32) }
     let slab = f.slab.view_of_mut()
-    if only {
-        fast_only(data, from, reach, f.hash_shift, noise, mut slab, mut distance, mut place, mut buf, mut out)
-    } else if plain {
-        fast_plain(data, from, reach, noise, mut slab, mut distance, mut place, mut buf, mut out)
+    if plan.counted {
+        fast_counted(data, plan, mut slab, mut f.counts.view_of_mut(), mut distance, mut place, mut buf, mut out)
+    } else if plan.first {
+        fast_only(data, plan, mut slab, mut distance, mut place, mut buf, mut out)
     } else {
-        fast_counted(data, from, reach, f.hash_shift, !f.own, noise, mut slab, mut f.counts.view_of_mut(), mut distance, mut place, mut buf, mut out)
+        fast_plain(data, plan, mut slab, mut distance, mut place, mut buf, mut out)
     }
     recent[0] = distance.to_u32()
 }
@@ -398,37 +414,38 @@ priv fn fast_spill(mut buf: [u8], at: u64, mut out: Vec<u8>) -> u64 {
 /// With the codes to start with, when no other meta-block comes.
 @inline(never)
 priv fn fast_only(
-    data: [u8], from: u64, reach: u64, shift: u64, noise: bool, mut slab: [u32], mut last_distance: u64, mut place: brotli_encode.bits.Place, mut buf: [u8], mut out: Vec<u8>,
+    data: [u8], plan: FastPlan, mut slab: [u32], mut last_distance: u64, mut place: brotli_encode.bits.Place, mut buf: [u8], mut out: Vec<u8>,
 ) {
     let none: [u32; 0] = []
-    fast_commands(data, from, reach, shift & 63, true, false, noise, mut slab, mut none, mut last_distance, mut place, mut buf, mut out)
+    let only = FastPlan { first: true, counted: false, ..plan }
+    fast_commands(data, only, mut slab, mut none, mut last_distance, mut place, mut buf, mut out)
 }
 
 /// With the codes to start with if they are the `first`, before a meta-block that takes new ones, or with fewer hashes than
 /// usual.
 @inline(never)
 priv fn fast_counted(
-    data: [u8], from: u64, reach: u64, shift: u64, first: bool, noise: bool, mut slab: [u32], mut counts: [u32], mut last_distance: u64, mut place: brotli_encode.bits.Place, mut buf: [u8], mut out: Vec<u8>,
-) { fast_commands(data, from, reach, shift & 63, first, true, noise, mut slab, mut counts, mut last_distance, mut place, mut buf, mut out) }
+    data: [u8], plan: FastPlan, mut slab: [u32], mut counts: [u32], mut last_distance: u64, mut place: brotli_encode.bits.Place, mut buf: [u8], mut out: Vec<u8>,
+) { fast_commands(data, FastPlan { counted: true, ..plan }, mut slab, mut counts, mut last_distance, mut place, mut buf, mut out) }
 
 /// When nobody needs to know how often each command and distance comes.
 @inline(never)
 priv fn fast_plain(
-    data: [u8], from: u64, reach: u64, noise: bool, mut slab: [u32], mut last_distance: u64, mut place: brotli_encode.bits.Place, mut buf: [u8], mut out: Vec<u8>,
+    data: [u8], plan: FastPlan, mut slab: [u32], mut last_distance: u64, mut place: brotli_encode.bits.Place, mut buf: [u8], mut out: Vec<u8>,
 ) {
     let none: [u32; 0] = []
-    fast_commands(data, from, reach, 64 - FAST_BITS, false, false, noise, mut slab, mut none, mut last_distance, mut place, mut buf, mut out)
+    let plain = FastPlan { hash_shift: 64 - FAST_BITS, first: false, counted: false, ..plan }
+    fast_commands(data, plain, mut slab, mut none, mut last_distance, mut place, mut buf, mut out)
 }
 
-/// Writes the commands for `data[from..]`. `first` is whether these are the codes to start with,
-/// where no command implies the last distance, `counted` is whether to count them for the next
-/// codes, and `noise`, whether the literals are not worth writing: without copies, it writes nothing.
+/// Writes the commands as `plan` says. Each caller says what it knows of it when compiling, to have a loop of its own.
 @inline(always)
 @overflow(wrap)
 priv fn fast_commands(
-    data: [u8], from: u64, reach: u64, shift: u64, first: bool, counted: bool, noise: bool, mut slab: [u32], mut counts: [u32],
-    mut last_distance: u64, mut place: brotli_encode.bits.Place, mut buf: [u8], mut out: Vec<u8>,
+    data: [u8], plan: FastPlan, mut slab: [u32], mut counts: [u32], mut last_distance: u64, mut place: brotli_encode.bits.Place, mut buf: [u8], mut out: Vec<u8>,
 ) {
+    let (from, reach, shift) = (plan.from, plan.reach, plan.hash_shift & 63)
+    let (first, counted) = (plan.first, plan.counted)
     if slab.len() < FAST_TABLE + (1 << (64 - shift)) || buf.len() < brotli_encode.bits.LEAST || (counted && counts.len() < FAST_COUNTS) { return }
     // The bit where the next one goes. The bits of its byte so far are in place.
     let p = place.at * 8 + place.count
@@ -545,7 +562,7 @@ priv fn fast_commands(
             }
         }
     }
-    if noise && start == from { return }
+    if plan.noise && start == from { return }
     let rest = size - start
     if rest > 0 {
         let i = insert_parts(rest)

@@ -185,7 +185,7 @@ fn Rich.put(
     mut w: brotli_encode.bits.Writer,
 ) {
     if taken < RICH_LEAST {
-        put_ops(len, last, ops, literals, taken, false, mut slab, mut w)
+        put_ops(len, last, ops, literals, taken, 0, mut slab, mut w)
         return
     }
     r.fit(taken)

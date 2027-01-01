@@ -170,7 +170,7 @@ priv fn Quick.put_some(mut q: Quick, data: [u8], from: u64, reach: u64, lost: u6
     if q.how.worth > 0 {
         q.rich.put(to - from, ending, ops, q.before, literals, taken, q.how, mut slab, mut w)
     } else {
-        put_ops(to - from, ending, ops, literals, taken, q.level < 3, mut slab, mut w)
+        put_ops(to - from, ending, ops, literals, taken, if q.level < 3 { FEW_MORE } else { 0 }, mut slab, mut w)
     }
     to
 }

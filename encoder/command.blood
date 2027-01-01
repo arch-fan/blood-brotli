@@ -15,8 +15,9 @@ struct Command {
     word: u8
 }
 
+/// Without a copy, it is a last command, with only literals.
 @inline(always)
-fn Command.new(insert: u64, copy: u64, word: u64, distance: u64) -> Command {
+fn Command.new(insert: u64, copy: u64 = 0, word: u64 = 0, distance: u64 = 0) -> Command {
     let length = if word > 0 { word } else { std.num.max(copy, 2) }
     Command {
         insert: insert.to_u32()
@@ -26,9 +27,6 @@ fn Command.new(insert: u64, copy: u64, word: u64, distance: u64) -> Command {
         word: word.to_u8()
     }
 }
-
-/// A last command, with only literals.
-fn Command.rest(insert: u64) -> Command { Command.new(insert, 0, 0, 0) }
 
 /// The length that is written: the copy's, or that of the dictionary's word.
 @inline(always)
