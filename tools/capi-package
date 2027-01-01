@@ -5,7 +5,6 @@ set -eu
 cd "$(dirname "$0")/.."
 [ $# = 1 ] || { echo "usage: capi-package VERSION" >&2; exit 2; }
 out=target/capi name=libblood_brotli-$1-linux-x86_64
-tools/blood pkg fetch
 tools/capi
 tools/google-brotli
 tools/capi-test
