@@ -117,7 +117,7 @@ priv fn Stream.write(mut s: Stream, operation: u32, input: [u8], mut output: [u8
                 s.total += size
                 return size
             }
-            let _ = brotli_encode.compress_with_options_into(input, s.options, mut s.out)
+            let _ = brotli_encode.compress_with_options_into(input, mut s.out, s.options)
             return 0
         }
     }

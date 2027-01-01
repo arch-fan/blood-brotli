@@ -77,19 +77,19 @@ pub fn compress_level(input: [u8], level: Level) -> Vec<u8> {
 
 /// Appends to `out` what [[compress_level]] returns, and returns how many bytes that is.
 pub fn compress_level_into(input: [u8], level: Level, mut out: Vec<u8>) -> u64 {
-    compress_with_options_into(input, EncodeOptions { level }, mut out)
+    compress_with_options_into(input, mut out, EncodeOptions { level })
 }
 
 /// Compresses `input` with `options`.
 pub fn compress_with_options(input: [u8], options: EncodeOptions) -> Vec<u8> {
     let out: Vec<u8> = []
-    let _ = compress_with_options_into(input, options, mut out)
+    let _ = compress_with_options_into(input, mut out, options)
     out
 }
 
 /// Appends to `out` what [[compress_with_options]] returns, and returns how many bytes that is.
-pub fn compress_with_options_into(input: [u8], options: EncodeOptions, mut out: Vec<u8>) -> u64 {
-    compress_with_dict_options_into(input, no_dict(), options, mut out)
+pub fn compress_with_options_into(input: [u8], mut out: Vec<u8>, options: EncodeOptions) -> u64 {
+    compress_with_dict_options_into(input, no_dict(), mut out, options)
 }
 
 /// Compresses `input` with `options` to the start of `output`, and returns how many bytes that is, or `None` if they
@@ -111,14 +111,14 @@ pub fn compress_with_dict(input: [u8], dict: Dict) -> Vec<u8> {
 /// Compresses `input` with `options` and copies from `dict`. Decoding takes the same dictionary.
 pub fn compress_with_dict_options(input: [u8], dict: Dict, options: EncodeOptions) -> Vec<u8> {
     let out: Vec<u8> = []
-    let _ = compress_with_dict_options_into(input, dict, options, mut out)
+    let _ = compress_with_dict_options_into(input, dict, mut out, options)
     out
 }
 
 /// Appends to `out` what [[compress_with_dict_options]] returns, and returns how many bytes
 /// that is.
 pub fn compress_with_dict_options_into(
-    input: [u8], dict: Dict, options: EncodeOptions, mut out: Vec<u8>,
+    input: [u8], dict: Dict, mut out: Vec<u8>, options: EncodeOptions,
 ) -> u64 {
     encode_whole(input, dict, options, mut out)
 }
