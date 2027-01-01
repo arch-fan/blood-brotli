@@ -19,14 +19,15 @@ build shared "$out/lib/libblood_brotli.so" -Wl,-rpath,"$root/$out/lib"
 build google -DGOOGLE "$google"/enc/*.c
 
 # Blood may leave functions marked `@inline(always)` as calls, and says nothing (anomalyco/blood#2423): up to a fifth more
-# instructions. Only what something calls is in a linked program, so none of them can be there.
-marked=$(awk '/@inline\(always\)/ { on = 1 } on && match($0, /fn [A-Za-z_.0-9]+/) { print substr($0, RSTART + 3, RLENGTH - 3); on = 0 }' encoder/*.blood)
-[ -n "$marked" ] || { echo "capi-test: no function is marked @inline(always)" >&2; exit 1; }
+# instructions. Only what something calls is in a linked program, so none of them can be there, nor those that
+# encoder/search.blood marks `@inline`.
+marked=$(awk '/@inline\(always\)/ || (/^@inline$/ && FILENAME ~ /search/) { on = 1 } on && match($0, /fn [A-Za-z_.0-9]+/) { print substr($0, RSTART + 3, RLENGTH - 3); on = 0 }' encoder/*.blood)
+[ -n "$marked" ] || { echo "capi-test: no function is marked to be inlined" >&2; exit 1; }
 left=$(grep -aoE 'brotli_encode\.[a-z]+\.[A-Za-z_.0-9]+\$' "$out/test-static" | sed -E 's/^brotli_encode\.[a-z]+\.//; s/(_[0-9a-f]{20})?\$$//' | sort -u)
 [ -n "$left" ] || { echo "capi-test: test-static doesn't say what functions it has" >&2; exit 1; }
 left=$(printf '%s\n' "$left" | grep -xF "$marked" || true)
-[ -z "$left" ] || { echo "FAILED: marked @inline(always), and still calls:" "$left" >&2; exit 1; }
-echo "ok: all that is marked @inline(always) is inlined"
+[ -z "$left" ] || { echo "FAILED: marked to be inlined, and still calls:" "$left" >&2; exit 1; }
+echo "ok: all that is marked to be inlined is"
 
 failed="$out/failed"
 rm -f "$failed"
